@@ -118,6 +118,63 @@ namespace MessagePack.Tests
             Assert.True(Decode(bits, input, 22, out _) < 0);
         }
 
+        [Theory]
+        [InlineData(32)]
+        [InlineData(64)]
+        [Trait("CWE", "908")]
+        public void Decode_ZeroOffset_RejectsInput(int bits)
+        {
+            // A match with offset 0 refers to the write position itself, so it would keep
+            // whatever the output buffer held before decoding.
+            byte[] afterLiterals = { 0x84, 0xC4, 0x13, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x00, 0x00, 0x50, 0x42, 0x42, 0x42, 0x42, 0x42 };
+            byte[] firstSequence = { 0x04, 0x00, 0x00, 0x50, 0x42, 0x42, 0x42, 0x42, 0x42 };
+
+            Assert.True(Decode(bits, afterLiterals, 21, out _) < 0);
+            Assert.True(Decode(bits, firstSequence, 13, out _) < 0);
+        }
+
+        [Theory]
+        [InlineData(32)]
+        [InlineData(64)]
+        public void Decode_SmallestValidOffset_FillsOutput(int bits)
+        {
+            // Offset 1 is the smallest valid offset: it repeats the previous byte.
+            byte[] input = { 0x14, 0x41, 0x01, 0x00, 0x50, 0x42, 0x42, 0x42, 0x42, 0x42 };
+            byte[] expected = Enumerable.Repeat((byte)0x41, 9).Concat(Enumerable.Repeat((byte)0x42, 5)).ToArray();
+
+            Assert.Equal(input.Length, Decode(bits, input, expected.Length, out byte[] actual));
+            Assert.Equal(expected, actual);
+        }
+
+        [Theory]
+        [InlineData(MessagePackCompression.Lz4Block)]
+        [InlineData(MessagePackCompression.Lz4BlockArray)]
+        [Trait("CWE", "908")]
+        public void Deserialize_ZeroOffset_ThrowsSerializationException(MessagePackCompression compression)
+        {
+            byte[] block = { 0x84, 0xC4, 0x13, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x00, 0x00, 0x50, 0x42, 0x42, 0x42, 0x42, 0x42 };
+            var options = MessagePackSerializerOptions.Standard.WithCompression(compression).WithSecurity(MessagePackSecurity.UntrustedData);
+
+            Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.Deserialize<byte[]>(Wrap(block, 21, compression), options));
+        }
+
+        [Theory]
+        [InlineData(MessagePackCompression.Lz4Block)]
+        [InlineData(MessagePackCompression.Lz4BlockArray)]
+        [Trait("CWE", "908")]
+        public void Deserialize_EmptyBlock_ThrowsSerializationException(MessagePackCompression compression)
+        {
+            // Leave well-formed MessagePack in the shared pool, as an earlier caller would.
+            // An empty block that is accepted would deserialize this instead of failing.
+            byte[] earlier = MessagePackSerializer.Serialize(new string[2000], MessagePackSerializerOptions.Standard);
+            MessagePackSerializer.Deserialize<string[]>(new System.IO.MemoryStream(earlier), MessagePackSerializerOptions.Standard);
+
+            var options = MessagePackSerializerOptions.Standard.WithCompression(compression).WithSecurity(MessagePackSecurity.UntrustedData);
+
+            Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.Deserialize<object>(Wrap(Array.Empty<byte>(), 32768, compression), options));
+            Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.ConvertToJson(Wrap(Array.Empty<byte>(), 32768, compression), options));
+        }
+
         private static byte[] CreateLengthRun(bool match, int extensions, bool terminate)
         {
             int prefixLength = match ? 4 : 1;
