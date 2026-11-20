@@ -106,7 +106,9 @@ namespace MessagePack.LZ4
                     length = LZ4_uncompress_64(inputPtr, input.Length, outputPtr, output.Length);
                 }
 
-                if (length != input.Length)
+                // The decoders report failure as the negated count of consumed input bytes.
+                // That is 0 when the input is empty, which must not be mistaken for consuming all of it.
+                if (length <= 0 || length != input.Length)
                 {
                     throw new MessagePackSerializationException("LZ4 block is corrupted, or invalid length has been given.");
                 }

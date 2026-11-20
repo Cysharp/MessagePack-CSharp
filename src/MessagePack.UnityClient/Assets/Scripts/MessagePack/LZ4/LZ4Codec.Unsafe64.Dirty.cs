@@ -717,9 +717,11 @@ _last_literals:
 
                         dst_ref = dst_cpy - (*(ushort*)src_p);
                         src_p += 2;
-                        if (dst_ref < dst)
+                        if (dst_ref < dst || dst_ref >= dst_cpy)
                         {
-                            goto _output_error; // Error : offset outside destination buffer
+                            // Error : offset outside destination buffer, or offset 0.
+                            // An offset of 0 would copy bytes the decoder has not written yet.
+                            goto _output_error;
                         }
 
                         // get matchlength
