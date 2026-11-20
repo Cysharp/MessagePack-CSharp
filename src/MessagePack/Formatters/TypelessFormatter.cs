@@ -268,6 +268,9 @@ namespace MessagePack.Formatters
                 type = options.LoadType(str);
                 if (type == null)
                 {
+                    // An overridden LoadType may not have applied this check, and the fallbacks below give the name to the runtime.
+                    MessagePackSerializerOptions.ThrowIfTypeNameIsImplausible(str);
+
                     if (IsMscorlib && str.Contains("System.Private.CoreLib"))
                     {
                         str = str.Replace("System.Private.CoreLib", "mscorlib");

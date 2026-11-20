@@ -21,6 +21,31 @@ namespace MessagePack
 #endif
             ;
 
+        /// <summary>
+        /// The longest type name that <see cref="LoadType(string)"/> will give to <see cref="Type.GetType(string, bool)"/>.
+        /// </summary>
+        /// <remarks>
+        /// Assembly-qualified names of constructed generic types repeat the full assembly name for every type argument, so real names can run to a few thousand characters.
+        /// The nesting limits are what bound the cost of resolving a name; this limit only bounds how wide a name can be.
+        /// </remarks>
+        internal const int MaxTypeNameLength = 8192;
+
+        /// <summary>
+        /// The most array, pointer and by-ref modifiers that a type name may carry in total, across the type and all its generic type arguments.
+        /// </summary>
+        /// <remarks>
+        /// The count is conservative: <c>[*]</c> counts twice, and these characters are counted wherever they appear in the name.
+        /// </remarks>
+        internal const int MaxTypeNameModifiers = 32;
+
+        /// <summary>
+        /// The deepest nesting of square brackets that a type name may have.
+        /// </summary>
+        /// <remarks>
+        /// An assembly-qualified generic type argument opens two brackets per level of nesting (<c>List`1[[...]]</c>), so this allows 32 such levels.
+        /// </remarks>
+        internal const int MaxTypeNameBracketDepth = 64;
+
         // see:http://msdn.microsoft.com/en-us/library/w3f99sx1.aspx
         internal static readonly Regex AssemblyNameVersionSelectorRegex = new(@", Version=\d+\.\d+\.\d+\.\d+, Culture=[\w-]+, PublicKeyToken=(?:null|[a-f0-9]{16})", CompiledNonBacktracking);
 
@@ -171,8 +196,17 @@ namespace MessagePack
         /// </summary>
         /// <param name="typeName">The name of the type to load. This is typically the <see cref="Type.AssemblyQualifiedName"/> but may use the assembly's simple name.</param>
         /// <returns>The loaded type or <see langword="null"/> if no matching type could be found.</returns>
+        /// <remarks>
+        /// The default implementation rejects names that are longer or more deeply nested than any plausible type name
+        /// before giving them to <see cref="Type.GetType(string, bool)"/>, because the name may come from an untrusted payload
+        /// and the runtime's cost of resolving a name grows steeply with its array, pointer and generic nesting.
+        /// An override that resolves names by other means (for example, from a fixed set of expected types) is not subject to these limits.
+        /// </remarks>
+        /// <exception cref="MessagePackSerializationException">Thrown when <paramref name="typeName"/> exceeds the limits described in the remarks.</exception>
         public virtual Type? LoadType(string typeName)
         {
+            ThrowIfTypeNameIsImplausible(typeName);
+
             Type? result = Type.GetType(typeName, false);
             if (result == null && this.AllowAssemblyVersionMismatch)
             {
@@ -184,6 +218,71 @@ namespace MessagePack
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// Throws if a type name is longer or more deeply nested than any plausible type name.
+        /// </summary>
+        /// <param name="typeName">The type name, typically read from a payload, that is about to be resolved to a <see cref="Type"/>.</param>
+        /// <exception cref="MessagePackSerializationException">Thrown when the name exceeds <see cref="MaxTypeNameLength"/>, <see cref="MaxTypeNameModifiers"/> or <see cref="MaxTypeNameBracketDepth"/>.</exception>
+        /// <remarks>
+        /// <see cref="Type.GetType(string, bool)"/> constructs one type per array, pointer or by-ref modifier in the name and recurses per level of generic nesting.
+        /// A name such as <c>System.Int32[][][]...</c> with a thousand modifiers fits in 2 KB yet costs hundreds of megabytes of memory
+        /// that the runtime never releases, and longer names overflow the stack.
+        /// This check runs before the name reaches the runtime and does not need to parse the name exactly: it only counts.
+        /// </remarks>
+        internal static void ThrowIfTypeNameIsImplausible(string typeName)
+        {
+            if (typeName.Length > MaxTypeNameLength)
+            {
+                throw new MessagePackSerializationException($"Type name is implausibly long ({typeName.Length} chars; up to {MaxTypeNameLength} are accepted).");
+            }
+
+            int modifiers = 0;
+            int depth = 0;
+            for (int i = 0; i < typeName.Length; i++)
+            {
+                switch (typeName[i])
+                {
+                    case '\\':
+                        // The next character is escaped and is part of an identifier.
+                        i++;
+                        break;
+                    case '*':
+                    case '&':
+                        modifiers++;
+                        break;
+                    case '[':
+                        // The runtime skips whitespace after an opening bracket, so "[ ]" is an array just as "[]" is.
+                        int j = i + 1;
+                        while (j < typeName.Length && char.IsWhiteSpace(typeName[j]))
+                        {
+                            j++;
+                        }
+
+                        char next = j < typeName.Length ? typeName[j] : '\0';
+                        if (next is ']' or ',' or '*')
+                        {
+                            // An array rank specifier: [], [,], [*].
+                            modifiers++;
+                        }
+
+                        if (++depth > MaxTypeNameBracketDepth)
+                        {
+                            throw new MessagePackSerializationException($"Type name nests brackets implausibly deeply (up to {MaxTypeNameBracketDepth} levels are accepted).");
+                        }
+
+                        break;
+                    case ']':
+                        depth--;
+                        break;
+                }
+
+                if (modifiers > MaxTypeNameModifiers)
+                {
+                    throw new MessagePackSerializationException($"Type name has implausibly many array, pointer or by-ref modifiers (up to {MaxTypeNameModifiers} are accepted).");
+                }
+            }
         }
 
         /// <summary>
