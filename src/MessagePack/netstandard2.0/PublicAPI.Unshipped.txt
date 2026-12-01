@@ -1,0 +1,8 @@
+#nullable enable
+MessagePack.MessagePackSecurity.MaxTypeNameBracketDepth.get -> int
+MessagePack.MessagePackSecurity.MaxTypeNameLength.get -> int
+MessagePack.MessagePackSecurity.MaxTypeNameModifiers.get -> int
+MessagePack.MessagePackSecurity.WithMaxTypeNameBracketDepth(int maxTypeNameBracketDepth) -> MessagePack.MessagePackSecurity!
+MessagePack.MessagePackSecurity.WithMaxTypeNameLength(int maxTypeNameLength) -> MessagePack.MessagePackSecurity!
+MessagePack.MessagePackSecurity.WithMaxTypeNameModifiers(int maxTypeNameModifiers) -> MessagePack.MessagePackSecurity!
+virtual MessagePack.MessagePackSerializerOptions.ThrowIfTypeNameIsImplausible(string! typeName) -> void

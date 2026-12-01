@@ -5,13 +5,10 @@
 
 using System;
 using System.Buffers;
-using System.Collections;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Text.RegularExpressions;
 using MessagePack.Internal;
 using Nerdbank.Streams;
 
@@ -274,7 +271,7 @@ namespace MessagePack.Formatters
                 if (type == null)
                 {
                     // An overridden LoadType may not have applied this check, and the fallbacks below give the name to the runtime.
-                    MessagePackSerializerOptions.ThrowIfTypeNameIsImplausible(str);
+                    options.ThrowIfTypeNameIsImplausible(str);
 
                     if (IsMscorlib && str.Contains("System.Private.CoreLib"))
                     {

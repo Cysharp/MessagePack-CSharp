@@ -94,9 +94,10 @@ namespace MessagePack.Tests
         {
             string typeName = "System.Int32, " + new string('a', 8192);
 
-            var ex = Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.Deserialize<TypeHolder>(SerializeTypeHolderWithName(typeName), MessagePackSerializerOptions.Standard));
+            var ex = Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.Deserialize<TypeHolder>(SerializeTypeHolderWithName(typeName), MessagePackSerializerOptions.Standard.WithSecurity(MessagePackSecurity.UntrustedData)));
             Assert.IsType<MessagePackSerializationException>(ex.InnerException);
             Assert.Contains("implausibly", ex.InnerException.Message);
+            this.logger.WriteLine(ex.ToString());
         }
 
         [Fact]
