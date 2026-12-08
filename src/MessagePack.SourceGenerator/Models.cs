@@ -193,7 +193,11 @@ public sealed record MemberModel(
     // what a value of the member's type takes in the formatter's frame, as far as the declaration tells: 8 for a
     // reference, the size of a primitive, an enum and the common BCL structs, -1 for any other value type or a type
     // parameter, whose size only the runtime knows (ObjectEmitter.EmitWideFrameProbe asks it)
-    int FrameBytes = 8)
+    int FrameBytes = 8,
+    // OmitWritingMembers: the test under which the member is written, as an expression with {0} for the local that
+    // holds its value ("{0} is not null"); null for a member that is always written (the policy is Never, or the reader
+    // needs the member, or a null in it is the nullable validation's to refuse)
+    string? OmitCondition = null)
 {
     public string Id => this.UniqueId ?? this.Name;
 }

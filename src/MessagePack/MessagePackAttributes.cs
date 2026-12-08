@@ -60,6 +60,15 @@ public sealed class MessagePackObjectAttribute : Attribute
     /// an enum whose members share one <c>[EnumMember]</c> name (MsgPack031), which EnumAsStringFormatter refuses as well.
     /// </summary>
     public bool EnumAsString { get; set; }
+
+    /// <summary>
+    /// Which members are left out of the map when the type is written: those that are null, or those that hold the default value of their type.
+    /// For a type written as a map (<see cref="KeyAsPropertyName"/>, a <see cref="KeyNamingPolicy"/> or string keys); an array has a position for every member, so the source generator reports it on such a type (MsgPack025).
+    /// Requires the source generator: the runtime reflection formatters throw for a type that sets it.
+    /// A <c>required</c> member, a member bound to a constructor parameter that has no default value, and a member declared non-nullable are always written.
+    /// What is left out is not sent, so the reader gives the member whatever the type constructs it with: with an initializer other than the default, a member written as null or 0 does not read back as null or 0.
+    /// </summary>
+    public OmitWritingMembersPolicy OmitWritingMembers { get; set; }
 }
 
 /// <summary>Assigns the array index or map key of a member in a <see cref="MessagePackObjectAttribute"/> type.</summary>

@@ -413,6 +413,35 @@ var options = new MessagePackSerializerOptions(
     MessagePackFormatterFactory.Combine(new GenericEnumAsStringFormatterFactory(), MessagePackFormatterFactory.Default));
 ```
 
+### Omitting null and default members
+
+A type written as a map can leave members out instead of writing them. `OmitWritingMembers` selects which ones.
+
+```csharp
+[MessagePackObject(true, OmitWritingMembers = OmitWritingMembersPolicy.Null)]
+public class Profile
+{
+    public int Id { get; set; }
+    public string? Nickname { get; set; }
+    public int? Age { get; set; }
+}
+
+// {"Id":1}
+Console.WriteLine(MessagePackSerializer.ConvertToJson(MessagePackSerializer.Serialize(new Profile { Id = 1 })));
+```
+
+| Policy | Members left out |
+|---|---|
+| `Never` (default) | none |
+| `Null` | those that are null |
+| `DefaultValue` | those that hold the default value of their type: null, `0`, `false` and so on |
+
+Only writing changes. A map without some of its keys has always been accepted, and a member whose key is absent stays as the type constructs it. That is also what to watch: with an initializer other than the default (`public int Retries { get; set; } = 3;`), a `0` is left out under `DefaultValue` and reads back as `3`. A constructor parameter with a default value behaves the same way.
+
+Some members are always written: `required` members, members bound to a constructor parameter without a default value, and members declared non-nullable (a null there is refused when written, as without the option).
+
+The option needs a map and a source-generated formatter. On a type with int keys, which is written as an array, it is a compile error (MsgPack025), and the reflection formatters throw for a type that sets it.
+
 ## Union
 
 MessagePack for C# supports serializing interface-typed and abstract class-typed objects. It behaves like `XmlInclude` or `ProtoInclude`. In MessagePack for C# this is called a union. Annotate the base type with `[MessagePackObject]` and one `[UnionTag]` per derived type; the tags must be unique.
