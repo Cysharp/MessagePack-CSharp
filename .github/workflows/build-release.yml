@@ -24,8 +24,6 @@ jobs:
     with:
       # Keep the v prefix used by existing MessagePack-CSharp tags. this release is for master branch, v2, v3 won't use this release.
       tag: ${{ startsWith(inputs.tag, 'v') && inputs.tag || format('v{0}', inputs.tag) }}
-      allowed-branches: |
-        master
 
   # The shared workflow reads OP_SERVICE_ACCOUNT_TOKEN_PUBLIC without declaring a named workflow_call secret.
   # seiton: disable-next-line deny-inherit-secrets
