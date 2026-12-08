@@ -7,6 +7,7 @@
 		<Copyright>© Yoshifumi Kawai and contributors. All rights reserved.</Copyright>
 		<PackageProjectUrl>https://github.com/Cysharp/MessagePack-CSharp</PackageProjectUrl>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
+		<PackageIcon>Icon.png</PackageIcon>
 		<RepositoryUrl>$(PackageProjectUrl)</RepositoryUrl>
 		<RepositoryType>git</RepositoryType>
 		<PublishRepositoryUrl>true</PublishRepositoryUrl>
@@ -24,6 +25,11 @@
 
 	<ItemGroup Condition="'$(PackRootReadme)' == 'true'">
 		<None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="\" />
+	</ItemGroup>
+
+	<!-- The Cysharp logo shown on nuget.org and in the IDE package manager, the same file the other Cysharp packages ship -->
+	<ItemGroup Condition="'$(IsPackable)' == 'true'">
+		<None Include="$(MSBuildThisFileDirectory)Icon.png" Pack="true" PackagePath="\" />
 	</ItemGroup>
 
 	<!-- The LICENSE text travels inside every shipped assembly as a manifest resource. Not required by anything; it
