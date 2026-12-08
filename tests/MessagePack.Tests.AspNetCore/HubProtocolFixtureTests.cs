@@ -137,6 +137,25 @@ public class HubProtocolFixtureTests
     }
 
     [Fact]
+    public void Write_CollectionExpressionArgument_IsItsElements()
+    {
+        // issue 2216: a collection expression passed where a hub method takes IReadOnlyList<int> is an instance of a
+        // list the compiler synthesizes. The protocol writes an argument by its runtime type, and with the default
+        // options (the contractless tier) that list went out as an empty map: the receiver failed to bind it, or a
+        // client handler never fired.
+        IReadOnlyList<int> values = [1, 2, 3];
+        Assert.False(values.GetType().IsVisible);
+        var bytes = Protocol.GetMessageBytes(new InvocationMessage("Echo", [values])).ToArray();
+        Assert.True(bytes.AsSpan().IndexOf(MessagePackSerializer.Serialize(new[] { 1, 2, 3 })) > 0);
+
+        // the receiving side binds it to the parameter type it declares
+        var input = new ReadOnlySequence<byte>(bytes);
+        Assert.True(Protocol.TryParseMessage(ref input, new FixtureBinder(new InvocationMessage("Echo", [new List<int>()])), out var parsed));
+        var invocation = Assert.IsType<InvocationMessage>(parsed);
+        Assert.Equal([1, 2, 3], Assert.IsType<List<int>>(invocation.Arguments[0]));
+    }
+
+    [Fact]
     public void DefaultOptions_ContractlessAndEnumNames()
     {
         // attribute-less types go on the wire as maps and enums as their names, matching the official defaults
