@@ -4,82 +4,88 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "tag: git tag you want create. (sample v1.0.0)"
+        description: "tag: Release version (for example, v4.1.0)."
         required: true
       dry-run:
-        description: "dry-run: false = create release/nuget. true = never create release/nuget."
+        description: "dry-run: Build and test packages without creating a release tag or publishing to NuGet."
         required: true
         default: false
         type: boolean
 
-permissions:
-  actions: write
-  contents: write
-  id-token: write
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  # for unity. need update package.json from tag
-  update-packagejson:
-    uses: ./.github/workflows/_update-packagejson.yaml
+  validate-release:
     permissions:
+      contents: read
+    uses: Cysharp/Actions/.github/workflows/validate-release.yaml@main
+    with:
+      # Keep the v prefix used by existing MessagePack-CSharp tags.
+      tag: ${{ startsWith(inputs.tag, 'v') && inputs.tag || format('v{0}', inputs.tag) }}
+      allowed-branches: |
+        v2.x
+        v3.x
+        master
+
+  # The shared workflow reads OP_SERVICE_ACCOUNT_TOKEN_PUBLIC without declaring a named workflow_call secret.
+  # seiton: disable-next-line deny-inherit-secrets
+  update-packagejson:
+    needs: [validate-release]
+    permissions:
+      actions: read
       contents: write
+    uses: Cysharp/Actions/.github/workflows/update-packagejson.yaml@main
     with:
       file-path: |
         ./src/MessagePack.Unity/package.json
-      tag: ${{ inputs.tag }}
+      tag: ${{ needs.validate-release.outputs.tag }}
       dry-run: ${{ inputs.dry-run }}
-      # the tag is not pushed here, before anything has been built or tested: create-release creates it on this
-      # commit once every job in between has passed (and leaves a tag that is already there alone). Pushed here,
-      # a run whose tests failed left the public tag on a commit that never became a release (4.0.0-rc.1: the tag
-      # had to be deleted by hand and created again on the fix)
-      push-tag: false
+      ref: ${{ github.ref }}
+      use-bot-token: true
+    secrets: inherit
 
   # for dotnet. Build nuget package
   build-dotnet:
-    needs: [update-packagejson]
+    needs: [validate-release, update-packagejson]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     timeout-minutes: 20
     env:
-      # the version reaches the command lines below as a variable, not as text pasted into them
-      VERSION: ${{ needs.update-packagejson.outputs.normalized_tag }}
-      COMMIT: ${{ needs.update-packagejson.outputs.sha }}
+      VERSION: ${{ needs.validate-release.outputs.version }}
     steps:
-      - run: echo "${COMMIT}"
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: Cysharp/Actions/.github/actions/checkout@main
         with:
-          persist-credentials: false
           ref: ${{ needs.update-packagejson.outputs.sha }}
           fetch-depth: 0
-      - uses: ./.github/actions/setup-dotnet
+      - uses: Cysharp/Actions/.github/actions/setup-dotnet@main
       # pack nuget. The release builds the solution filter (src, tests, tools), not the sandbox projects
       - run: dotnet build MessagePack.Release.slnf -c Release -p:Version="${VERSION}"
       - run: dotnet test MessagePack.Release.slnf -c Release --no-build
       - run: dotnet pack MessagePack.Release.slnf -c Release -p:Version="${VERSION}" -o ./publish -p:IncludeSymbols=true -p:SymbolPackageFormat=snupkg
       # the packages that are about to be published, restored and run as a consumer (tests/PackageSmoke)
       - run: dotnet run --project tests/PackageSmoke/App/App.csproj -c Release -p:SmokeVersion="${VERSION}" -p:SmokeFeed="$GITHUB_WORKSPACE/publish"
-      - name: upload artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1 # must sync with actions/download-artifact@v8 in create-release
+      - uses: Cysharp/Actions/.github/actions/upload-artifact@main
         with:
           name: nuget
           path: ./publish/
-          if-no-files-found: "error" # default 'warn'
-          retention-days: 1 # expire in 1 day
+          if-no-files-found: error
+          retention-days: 1
 
   # the netstandard2.0 assets on .NET Framework, from the same commit (Windows only, see dotnet.yml)
   test-netfx:
     needs: [update-packagejson]
-    runs-on: windows-latest
+    runs-on: windows-2025
     permissions:
       contents: read
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: Cysharp/Actions/.github/actions/checkout@main
         with:
-          persist-credentials: false
           ref: ${{ needs.update-packagejson.outputs.sha }}
-      - uses: ./.github/actions/setup-dotnet
+      - uses: Cysharp/Actions/.github/actions/setup-dotnet@main
       - run: dotnet test tests/MessagePack.Tests.NetFx/MessagePack.Tests.NetFx.csproj -c Release
 
   # Native AOT publish with IL warnings as errors, and the AOT-compiled tests, from the same commit (see dotnet.yml)
@@ -90,11 +96,10 @@ jobs:
       contents: read
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: Cysharp/Actions/.github/actions/checkout@main
         with:
-          persist-credentials: false
           ref: ${{ needs.update-packagejson.outputs.sha }}
-      - uses: ./.github/actions/setup-dotnet
+      - uses: Cysharp/Actions/.github/actions/setup-dotnet@main
       - run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
       - run: dotnet publish tests/MessagePack.AotCompatibilityTest/MessagePack.AotCompatibilityTest.csproj -c Release -r linux-x64 -p:IlcTreatWarningsAsErrors=true
       # The plain build first: xunit's MTP props force UseAppHost=true, but under a PublishAot publish the SDK neither
@@ -113,39 +118,58 @@ jobs:
       contents: read
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: Cysharp/Actions/.github/actions/checkout@main
         with:
-          persist-credentials: false
           ref: ${{ needs.update-packagejson.outputs.sha }}
-      - uses: ./.github/actions/setup-dotnet
+      - uses: Cysharp/Actions/.github/actions/setup-dotnet@main
       - run: dotnet publish tests/MessagePack.Tests.Trimmed/MessagePack.Tests.Trimmed.csproj -c Release -r linux-x64
       - run: ./tests/MessagePack.Tests.Trimmed/bin/Release/net10.0/linux-x64/publish/MessagePack.Tests.Trimmed
 
-  # create release and upload nuget: only after every check above passed on this commit
+  # release
   create-release:
-    needs: [update-packagejson, build-dotnet, test-netfx, publish-aot, publish-trimmed]
-    uses: ./.github/workflows/_create-release.yaml
+    needs:
+      [
+        validate-release,
+        update-packagejson,
+        build-dotnet,
+        test-netfx,
+        publish-aot,
+        publish-trimmed,
+      ]
     permissions:
       contents: write
-      id-token: write
+    uses: Cysharp/Actions/.github/workflows/create-release.yaml@main
     with:
       commit-id: ${{ needs.update-packagejson.outputs.sha }}
       dry-run: ${{ inputs.dry-run }}
-      nuget-push: true
       release-upload: true
-      release-asset-path: |
-        ./nuget/*.nupkg
-        ./nuget/*.snupkg
-      tag: ${{ inputs.tag }}
-    secrets:
-      NUGET_USER: ${{ secrets.NUGET_USER }}
+      # Match NuGet packages and symbol packages when present.
+      release-asset-path: ./nuget/*.*nupkg
+      tag: ${{ needs.validate-release.outputs.tag }}
+      release-format: "{0}"
+    secrets: inherit
+
+  publish-package:
+    needs: [validate-release, create-release]
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: Cysharp/Actions/.github/actions/publish-nuget@main
+        with:
+          artifact-name: nuget
+          user: ${{ secrets.NUGET_USER }}
+          version: ${{ needs.validate-release.outputs.version }}
+          dry-run: ${{ inputs.dry-run }}
 
   # delete dry-run created git branch
   cleanup:
     if: ${{ always() && needs.update-packagejson.outputs.is-branch-created == 'true' }}
-    needs: [update-packagejson, create-release]
-    uses: ./.github/workflows/_clean-packagejson-branch.yaml
+    needs: [update-packagejson, create-release, publish-package]
     permissions:
       contents: write
+    uses: Cysharp/Actions/.github/workflows/clean-packagejson-branch.yaml@main
     with:
       branch: ${{ needs.update-packagejson.outputs.branch-name }}
