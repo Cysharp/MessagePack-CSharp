@@ -439,13 +439,13 @@ public sealed partial class ReflectionObjectFormatter<TWriteBuffer, TReadBuffer,
                 continue;
             }
             var name = candidate.Member.Name;
-            // includes contract attributes declared on a base virtual (see GetMemberAttributes)
-            var attributes = GetMemberAttributes(candidate.Member);
-            if (FindAttribute(attributes, MessagePackAttributeNames.IgnoreMember) is not null
-                || FindAttribute(attributes, MessagePackAttributeNames.IgnoreDataMember) is not null)
+            // in or out is the nearest declaration's word
+            if (IsIgnored(candidate.Member))
             {
                 continue;
             }
+            // includes contract attributes declared on a base virtual (see GetMemberAttributes)
+            var attributes = GetMemberAttributes(candidate.Member);
 
             int? intKey = null;
             string? stringKey = null;
@@ -838,17 +838,55 @@ public sealed partial class ReflectionObjectFormatter<TWriteBuffer, TReadBuffer,
     // so those attributes always took effect; walk the base declarations by hand instead.
     // Derived declarations come first, so FindAttribute's first match lets an override's own attribute win over the
     // base one.
-    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "the base-declaration walk enumerates base types of the already-discovered member's declaring type; gated behind ReflectionFormatterFactory's RequiresUnreferencedCode annotation like the discovery itself")]
     static object[] GetMemberAttributes(MemberInfo member)
     {
+        var declarations = GetDeclarationAttributes(member);
+        if (declarations.Count == 1)
+        {
+            return declarations[0];
+        }
+        var result = new List<object>();
+        foreach (var attributes in declarations)
+        {
+            result.AddRange(attributes);
+        }
+        return [.. result];
+    }
+
+    // Whether a member is out of the contract. Along an override chain the declarations can disagree, and the nearest
+    // one that says anything decides: an override takes a member out that its base keyed ([IgnoreMember] over [Key]),
+    // or puts one in that its base left out ([Key] over [IgnoreMember]; v2 serialized it, and through 4.0.0 an
+    // [IgnoreMember] anywhere in the chain dropped it without a word, issue 2125). Both on one declaration is an
+    // opt-out. The source generator's ObjectParser.IsIgnoredMember is the same rule.
+    static bool IsIgnored(MemberInfo member)
+    {
+        foreach (var attributes in GetDeclarationAttributes(member))
+        {
+            if (FindAttribute(attributes, MessagePackAttributeNames.IgnoreMember) is not null
+                || FindAttribute(attributes, MessagePackAttributeNames.IgnoreDataMember) is not null)
+            {
+                return true;
+            }
+            if (FindAttribute(attributes, MessagePackAttributeNames.Key) is not null)
+            {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    // the attributes of each declaration of an override chain, the member's own first
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "the base-declaration walk enumerates base types of the already-discovered member's declaring type; gated behind ReflectionFormatterFactory's RequiresUnreferencedCode annotation like the discovery itself")]
+    static List<object[]> GetDeclarationAttributes(MemberInfo member)
+    {
+        var result = new List<object[]> { member.GetCustomAttributes(inherit: false) };
         if (member is not PropertyInfo property
             || property.GetMethod is not { IsVirtual: true } getMethod
             || getMethod.GetBaseDefinition() == getMethod)
         {
-            return member.GetCustomAttributes(inherit: false);
+            return result;
         }
 
-        var result = new List<object>(property.GetCustomAttributes(inherit: false));
         var flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
         var root = getMethod.GetBaseDefinition();
         for (var current = property.DeclaringType?.BaseType; current is not null && current != typeof(object); current = current.BaseType)
@@ -859,10 +897,10 @@ public sealed partial class ReflectionObjectFormatter<TWriteBuffer, TReadBuffer,
                 && baseProperty.GetGetMethod(nonPublic: true) is { } baseGetter
                 && baseGetter.GetBaseDefinition() == root)
             {
-                result.AddRange(baseProperty.GetCustomAttributes(inherit: false));
+                result.Add(baseProperty.GetCustomAttributes(inherit: false));
             }
         }
-        return [.. result];
+        return result;
     }
 
     // v3's quiet override collapse (AddEmittableMemberOrIgnore): the base-first walk enumerates both declarations of an

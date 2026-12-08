@@ -344,16 +344,15 @@ public sealed class SerializableMemberTypeAnalyzer : DiagnosticAnalyzer
 
     static bool Participates(ISymbol member, bool keyAsPropertyName)
     {
-        var hasKey = false;
         // override-chain walk, mirroring the parser: an override inherits [Key]/[IgnoreMember] from the base virtual
-        // declaration
+        // declaration, and the nearest declaration that carries either decides whether the member is in
+        if (ObjectParser.IsIgnoredMember(member))
+        {
+            return false;
+        }
+        var hasKey = false;
         foreach (var attribute in ObjectParser.MemberAttributes(member))
         {
-            var name = attribute.AttributeClass?.ToDisplayString();
-            if (ObjectParser.IsIgnoreAttribute(attribute.AttributeClass))
-            {
-                return false;
-            }
             if (ObjectParser.IsKeyAttribute(attribute.AttributeClass))
             {
                 hasKey = true;
