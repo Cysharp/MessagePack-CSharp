@@ -231,6 +231,86 @@ public class IneffectiveAnnotationAnalyzerTest
         Assert.Empty(diagnostics);
     }
 
+    // A type written as a map keys its members by name, and an int [Key] on one of them is not used (v3's rule, kept in
+    // both tiers): the key was dead without a word. A string [Key] is the member's key there, and says nothing.
+    [Theory]
+    [InlineData("[MessagePackObject(true)]")]
+    [InlineData("[MessagePackObject(keyAsPropertyName: true)]")]
+    [InlineData("[MessagePackObject(KeyNamingPolicy.CamelCase)]")]
+    public async Task IntKeyOnATypeWrittenAsAMap_Reports(string objectAttribute)
+    {
+        var diagnostics = await AnalyzerTestHost.RunAnalyzerAsync(new IneffectiveAnnotationAnalyzer(), $$"""
+            using MessagePack;
+            {{objectAttribute}}
+            public class Holder
+            {
+                [Key(0)] public int Id { get; set; }
+                [Key("n")] public string Name { get; set; }
+                public int Plain { get; set; }
+                [Key(1)] public int Field;
+            }
+            """);
+        Assert.Equal(2, diagnostics.Length);
+        Assert.All(diagnostics, static d => Assert.Equal(IneffectiveAnnotationAnalyzer.DiagnosticId, d.Id));
+        var texts = diagnostics.Select(static d => d.Location.SourceTree!.GetText().ToString(d.Location.SourceSpan)).OrderBy(static t => t, StringComparer.Ordinal).ToArray();
+        Assert.Equal(["Field", "Id"], texts);
+        var message = diagnostics.First(static d => d.GetMessage().Contains("'Holder.Id'")).GetMessage();
+        Assert.Contains("[Key(0)]", message);
+        Assert.Contains("written as a map", message);
+    }
+
+    [Fact]
+    public async Task IntKeyOnATypeWrittenAsAnArray_Silent()
+    {
+        var diagnostics = await AnalyzerTestHost.RunAnalyzerAsync(new IneffectiveAnnotationAnalyzer(), """
+            using MessagePack;
+            [MessagePackObject]
+            public class Holder
+            {
+                [Key(0)] public int Id { get; set; }
+            }
+
+            [MessagePackObject(false)]
+            public class Explicit
+            {
+                [Key(0)] public int Id { get; set; }
+            }
+
+            [MessagePackObject]
+            public class StringKeyed
+            {
+                [Key("id")] public int Id { get; set; }
+            }
+            """);
+        Assert.Empty(diagnostics);
+    }
+
+    // what the warning says, run in both tiers: the int key is not used, the member is keyed by its name
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void IntKeyOnATypeWrittenAsAMap_IsNotUsed(bool withGenerator)
+    {
+        var assembly = AnalyzerTestHost.CompileAndLoad(
+            """
+            using MessagePack;
+
+            [MessagePackObject(true)]
+            public class Holder
+            {
+                [Key(5)] public int Id { get; set; }
+                [Key("n")] public string Name { get; set; }
+            }
+
+            public static class Probe
+            {
+                public static string Run() => MessagePackSerializer.ConvertToJson(MessagePackSerializer.Serialize(new Holder { Id = 1, Name = "x" }));
+            }
+            """,
+            withGenerator);
+        Assert.Equal("""{"Id":1,"n":"x"}""", (string)assembly.GetType("Probe")!.GetMethod("Run")!.Invoke(null, null)!);
+    }
+
     // what the warning says, run: the field is written by neither tier, and the key on a property that forwards to the
     // field is
     [Theory]
