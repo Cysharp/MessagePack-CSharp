@@ -171,4 +171,106 @@ public class IneffectiveAnnotationAnalyzerTest
             """);
         Assert.Empty(diagnostics);
     }
+
+    // [NonSerialized] takes a field out in every mode, with a [Key] too (v3 did the same): the key was dead without a
+    // word. Issue 2214, where the attribute is kept for another serializer and the field is meant to be written.
+    [Fact]
+    public async Task KeyOnNonSerializedField_Reports()
+    {
+        var diagnostics = await AnalyzerTestHost.RunAnalyzerAsync(new IneffectiveAnnotationAnalyzer(), """
+            using System;
+            using MessagePack;
+            [MessagePackObject]
+            [Serializable]
+            public class SomeClass
+            {
+                [Key(1)] [NonSerialized] public string SomeField;
+            }
+            """);
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal(IneffectiveAnnotationAnalyzer.DiagnosticId, diagnostic.Id);
+        Assert.Equal("SomeField", diagnostic.Location.SourceTree!.GetText().ToString(diagnostic.Location.SourceSpan));
+        var message = diagnostic.GetMessage();
+        Assert.Contains("'SomeClass.SomeField' carries [Key] and [NonSerialized]", message);
+        Assert.Contains("move the [Key] to a property", message);
+    }
+
+    [Theory]
+    [InlineData("[MessagePackObject]")]
+    [InlineData("[MessagePackObject(AllowPrivate = true)]")]
+    public async Task KeyOnNonPublicNonSerializedField_ReportsNonSerialized(string objectAttribute)
+    {
+        // AllowPrivate would not bring the field back, so that is not the advice to give
+        var diagnostics = await AnalyzerTestHost.RunAnalyzerAsync(new IneffectiveAnnotationAnalyzer(), $$"""
+            using System;
+            using MessagePack;
+            {{objectAttribute}}
+            public partial class Holder
+            {
+                [Key(0)] public int X { get; set; }
+                [Key(1)] [NonSerialized] private int cache;
+                public int Read() => cache;
+            }
+            """);
+        Assert.Contains("[NonSerialized]", Assert.Single(diagnostics).GetMessage());
+    }
+
+    [Fact]
+    public async Task NonSerializedField_WithoutKey_Silent()
+    {
+        var diagnostics = await AnalyzerTestHost.RunAnalyzerAsync(new IneffectiveAnnotationAnalyzer(), """
+            using System;
+            using MessagePack;
+            [MessagePackObject]
+            public class Holder
+            {
+                [Key(0)] public int X { get; set; }
+                [NonSerialized] public int Cache;
+            }
+            """);
+        Assert.Empty(diagnostics);
+    }
+
+    // what the warning says, run: the field is written by neither tier, and the key on a property that forwards to the
+    // field is
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void KeyOnNonSerializedField_IsNotWritten_AndTheForwardingPropertyIs(bool withGenerator)
+    {
+        var assembly = AnalyzerTestHost.CompileAndLoad(
+            """
+            using System;
+            using MessagePack;
+
+            [MessagePackObject]
+            public class Keyed
+            {
+                [Key(0)] public int Other;
+                [Key(1)] [NonSerialized] public string SomeField;
+            }
+
+            [MessagePackObject]
+            public class Forwarded
+            {
+                [Key(0)] public int Other;
+                [NonSerialized] public string SomeField;
+                [Key(1)] public string SomeFieldValue { get => SomeField; set => SomeField = value; }
+            }
+
+            public static class Probe
+            {
+                public static string Run()
+                {
+                    var keyed = MessagePackSerializer.Serialize(new Keyed { Other = 7, SomeField = "x" });
+                    var forwarded = MessagePackSerializer.Serialize(new Forwarded { Other = 7, SomeField = "x" });
+                    return MessagePackSerializer.ConvertToJson(keyed) + " " + MessagePackSerializer.ConvertToJson(forwarded)
+                        + " " + MessagePackSerializer.Deserialize<Forwarded>(forwarded).SomeField
+                        + " " + (MessagePackSerializer.Deserialize<Keyed>(forwarded).SomeField ?? "null");
+                }
+            }
+            """,
+            withGenerator);
+        Assert.Equal("""[7] [7,"x"] x null""", (string)assembly.GetType("Probe")!.GetMethod("Run")!.Invoke(null, null)!);
+    }
 }
