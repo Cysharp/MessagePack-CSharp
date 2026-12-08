@@ -25,6 +25,61 @@ internal static partial class TypelessTypeNames
 #else
     internal static readonly Regex SubtractFullNameRegex = new(@", Version=\d+\.\d+\.\d+\.\d+, Culture=\w+, PublicKeyToken=\w+", RegexOptions.Compiled);
 #endif
+
+    // Bounds on what a payload-provided name makes Type.GetType build, next to the length cap that bounds its parse.
+    // The runtime creates one type per array, pointer or by-ref modifier and keeps it for the life of the process, at a
+    // cost that grows faster than the nesting: 500 nested arrays fit in a 1024-character name and kept about 32 MB for
+    // that one name, 32 keep about 80 KB (.NET 9). Generic arguments recurse in the parser, two brackets per level in
+    // the assembly-qualified spelling. No real type comes near either number.
+    internal const int MaxTypeNameModifiers = 32;
+    internal const int MaxTypeNameBracketDepth = 64;
+
+    // Counts instead of parsing, and counts generously: the characters are counted wherever they stand in the name,
+    // and "[*]" counts as two modifiers.
+    internal static void ThrowIfNestingIsImplausible(string typeName)
+    {
+        var modifiers = 0;
+        var depth = 0;
+        for (var i = 0; i < typeName.Length; i++)
+        {
+            switch (typeName[i])
+            {
+                case '\\':
+                    i++; // the escaped character is part of an identifier
+                    break;
+                case '*':
+                case '&':
+                    modifiers++;
+                    break;
+                case '[':
+                    // an array rank is "[]", "[,]" or "[*]", and the runtime skips whitespace after the bracket
+                    var next = i + 1;
+                    while (next < typeName.Length && char.IsWhiteSpace(typeName[next]))
+                    {
+                        next++;
+                    }
+                    if (next < typeName.Length && typeName[next] is ']' or ',' or '*')
+                    {
+                        modifiers++;
+                    }
+                    if (++depth > MaxTypeNameBracketDepth)
+                    {
+                        throw new MessagePackSerializationException($"Type name nests brackets implausibly deeply (up to {MaxTypeNameBracketDepth} levels are accepted).");
+                    }
+                    break;
+                case ']':
+                    if (depth > 0)
+                    {
+                        depth--;
+                    }
+                    break;
+            }
+            if (modifiers > MaxTypeNameModifiers)
+            {
+                throw new MessagePackSerializationException($"Type name has implausibly many array, pointer or by-ref modifiers (up to {MaxTypeNameModifiers} are accepted).");
+            }
+        }
+    }
 }
 
 /// <summary>
@@ -96,11 +151,13 @@ public abstract class TypelessTypeLoader
         public override Type? LoadType(string typeName)
         {
             // Type.GetType parses the name (generic nesting, assembly qualification) at a cost that grows with it, and
-            // a payload picks the name: the cap bounds that work. An allow list has no such parse and no such cap.
+            // a payload picks the name: the caps bound that work and the types it creates. An allow list has no such
+            // parse and no such caps.
             if (typeName.Length > MaxTypeNameLength)
             {
                 throw new MessagePackSerializationException($"Typeless type name is implausibly long ({typeName.Length} chars; LoadAnyType accepts up to {MaxTypeNameLength}).");
             }
+            TypelessTypeNames.ThrowIfNestingIsImplausible(typeName);
             try
             {
                 var type = Type.GetType(typeName, throwOnError: false);

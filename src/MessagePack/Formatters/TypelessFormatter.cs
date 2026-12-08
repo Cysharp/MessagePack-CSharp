@@ -276,7 +276,7 @@ public sealed partial class TypelessFormatter<TWriteBuffer, TReadBuffer> : IMess
     [MethodImpl(MethodImplOptions.NoInlining)]
     TypelessSerializer CreateSerializerForName(string typeName)
     {
-        // (the length cap that guards Type.GetType parsing lives in the LoadAnyType loader: an allow list looks the
+        // (the length and nesting caps that guard Type.GetType live in the LoadAnyType loader: an allow list looks the
         // name up in a dictionary, and a registered type's name is as long as it is)
         var type = typeLoader.LoadType(typeName);
         if (type is null)
