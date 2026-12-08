@@ -65,7 +65,7 @@ jobs:
   # the netstandard2.0 assets on .NET Framework, from the same commit (Windows only, see dotnet.yml)
   test-netfx:
     needs: [update-packagejson]
-    runs-on: windows-latest
+    runs-on: windows-2025
     permissions:
       contents: read
     timeout-minutes: 20
