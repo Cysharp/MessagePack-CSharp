@@ -10,7 +10,8 @@ namespace MessagePack.SourceGenerator.Analyzers;
 /// [Key]/[IgnoreMember] on a member of a struct or sealed class that carries neither [MessagePackObject] nor
 /// [DataContract] (nothing can inherit it into an annotated hierarchy,
 /// so the annotation can never take effect, unsealed classes are exempt: a base member's [Key] is honored through an
-/// annotated derived type), and [Key] on a non-public member (or a property with a non-public getter) of a
+/// annotated derived type), [Key] on a [NonSerialized] field (the field is out in every mode, so the key is dead),
+/// and [Key] on a non-public member (or a property with a non-public getter) of a
 /// [MessagePackObject] type without AllowPrivate = true (both tiers enumerate public members only there, v3 parity,
 /// so the key is never read; AllowPrivate is a type-wide contract the author has to opt into explicitly).
 /// MsgPack110 turns each silent no-op into a warning.
@@ -25,6 +26,7 @@ public sealed class IneffectiveAnnotationAnalyzer : DiagnosticAnalyzer
     const string IgnoreMemberAttributeName = "MessagePack.IgnoreMemberAttribute";
     const string IgnoreDataMemberAttributeName = "System.Runtime.Serialization.IgnoreDataMemberAttribute";
     const string DataContractAttributeName = "System.Runtime.Serialization.DataContractAttribute";
+    const string NonSerializedAttributeName = "System.NonSerializedAttribute";
 
     static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
@@ -92,6 +94,19 @@ public sealed class IneffectiveAnnotationAnalyzer : DiagnosticAnalyzer
                 Rule,
                 PickLocation(member),
                 $"'{member.ContainingType.ToDisplayString()}' carries neither [MessagePackObject] nor [DataContract] and cannot serve as a base type, so the [Key] on '{member.Name}' has no effect"));
+            return;
+        }
+
+        // [NonSerialized] takes a field out in every mode, keyed or not (ObjectParser and ReflectionObjectFormatter
+        // alike, and v3 before them). The attribute is often there for another serializer while the field is meant to
+        // be written by this one (issue 2214), which a property forwarding to the field does. Ahead of the
+        // accessibility check below: AllowPrivate would not bring the field back.
+        if (hasKey && member is IFieldSymbol && ObjectParser.HasAttribute(member, NonSerializedAttributeName))
+        {
+            context.ReportDiagnostic(Diagnostic.Create(
+                Rule,
+                PickLocation(member),
+                $"'{member.ContainingType.ToDisplayString()}.{member.Name}' carries [Key] and [NonSerialized]; a [NonSerialized] field is never serialized, so the [Key] has no effect. To serialize the value, move the [Key] to a property that reads and writes this field; otherwise remove the [Key]"));
             return;
         }
 
