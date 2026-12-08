@@ -146,11 +146,23 @@ public class KeyNamingPolicyTests
     [Fact]
     public void PolicyInducedKeyCollision_Throws_ReflectionTier()
     {
-        // "Id" and "ID" both camel-convert to "id"; the source generator rejects the same shape
-        // at compile time via MsgPack003 (this type opts out with SuppressSourceGeneration so it can
-        // exist here), the reflection tier at table build
+        // "Id" and "ID" both camel-convert to "id"; the source generator rejects the same shape at compile time via
+        // MsgPack003, with SuppressSourceGeneration too (issue 2234), so the type is compiled here without the
+        // generator; the reflection tier rejects it at table build
+        var type = AnalyzerTestHost.CompileAndLoad(
+            """
+            using MessagePack;
+
+            [MessagePackObject(KeyNamingPolicy.CamelCase, SuppressSourceGeneration = true)]
+            public class CamelCollisionPoco
+            {
+                public int Id { get; set; }
+                public int ID { get; set; }
+            }
+            """,
+            withGenerator: false).GetType("CamelCollisionPoco")!;
         var thrown = Assert.Throws<MessagePackSerializationException>(
-            () => V4.Serialize(new CamelCollisionPoco { Id = 1, ID = 2 }, reflectionOptions));
+            () => V4.Serialize(type, Activator.CreateInstance(type), reflectionOptions));
         Assert.Contains("id", thrown.Message);
     }
 }
@@ -194,11 +206,4 @@ public class VerbatimBoolPoco
 {
     public int TempCelsius { get; set; }
     public int IOStream { get; set; }
-}
-
-[MessagePackObject(KeyNamingPolicy.CamelCase, SuppressSourceGeneration = true)]
-public class CamelCollisionPoco
-{
-    public int Id { get; set; }
-    public int ID { get; set; }
 }

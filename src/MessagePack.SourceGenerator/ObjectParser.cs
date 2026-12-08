@@ -44,6 +44,46 @@ static class ObjectParser
 
     public static ParseResult Parse(GeneratorAttributeSyntaxContext context)
     {
+        var objectAttribute = context.Attributes[0];
+        if (!ReadNamedBool(objectAttribute, "SuppressSourceGeneration"))
+        {
+            return Parse(context, suppressed: false);
+        }
+
+        if (ReadNamedBool(objectAttribute, "AllowCircularReferences"))
+        {
+            // the runtime tiers cannot serve the envelope/back-reference wire
+            var type = (INamedTypeSymbol)context.TargetSymbol;
+            return Invalid([new DiagnosticInfo(Diagnostics.InvalidCircularReference, $"'{type.ToDisplayString()}': AllowCircularReferences requires the source-generated formatter and cannot combine with SuppressSourceGeneration.", LocationInfo.From(type))]);
+        }
+
+        // explicit opt-out: no formatter is generated and the runtime tier (reflection) serves the type. Its declaration
+        // is still checked. The reflection tier reads the same attributes by the same rules, so a mistake in them is a
+        // mistake there too, found at first use (an exception) or not at all (a keyed member that is never read back).
+        // Only the diagnostics whose condition the reflection tier shares are kept: everything else the parse reports
+        // is about what generated code can express or reach, which is not this type's concern (often it is the reason
+        // the flag is set).
+        var validation = Parse(context, suppressed: true);
+        return new ParseResult(null, new EquatableArray<DiagnosticInfo>([.. validation.Diagnostics.Where(static d => IsSharedWithReflectionTier(d.Descriptor))]));
+    }
+
+    // The declaration mistakes ReflectionObjectFormatter refuses with an exception of the same wording (BuildAttributedTable,
+    // SelectConstructor), and the one it lets through silently (a keyed member it cannot write back). MsgPack004 is not
+    // among them: without a usable constructor the reflection tier still serializes and populates an existing instance.
+    static bool IsSharedWithReflectionTier(DiagnosticDescriptor descriptor) =>
+        descriptor == Diagnostics.MemberNeedsKey
+        || descriptor == Diagnostics.MixedKeys
+        || descriptor == Diagnostics.DuplicateKey
+        || descriptor == Diagnostics.MemberNotSettable
+        || descriptor == Diagnostics.InvalidKey
+        || descriptor == Diagnostics.InvalidSerializationConstructor
+        || descriptor == Diagnostics.OverrideChangesKey;
+
+    // suppressed: the type is validated only (SuppressSourceGeneration). The gates that exist because of generated
+    // code are skipped so that the member, key and constructor checks are reached, and those checks follow the
+    // reflection tier where it is more permissive than generated code can be.
+    static ParseResult Parse(GeneratorAttributeSyntaxContext context, bool suppressed)
+    {
         var diagnostics = new List<DiagnosticInfo>();
         var type = (INamedTypeSymbol)context.TargetSymbol;
         var typeLocation = LocationInfo.From(type);
@@ -51,18 +91,6 @@ static class ObjectParser
         var objectAttribute = context.Attributes[0];
 
         var AllowCircularReferences = ReadNamedBool(objectAttribute, "AllowCircularReferences");
-
-        if (ReadNamedBool(objectAttribute, "SuppressSourceGeneration"))
-        {
-            if (AllowCircularReferences)
-            {
-                // the runtime tiers cannot serve the envelope/back-reference wire
-                diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidCircularReference, $"'{typeName}': AllowCircularReferences requires the source-generated formatter and cannot combine with SuppressSourceGeneration.", typeLocation));
-                return Invalid(diagnostics);
-            }
-            // explicit opt-out: the runtime tiers (reflection) serve this type
-            return new ParseResult(null, new EquatableArray<DiagnosticInfo>([]));
-        }
 
         if (HasTypeLevelFormatterAttribute(type))
         {
@@ -121,7 +149,7 @@ static class ObjectParser
 
         var allowPrivate = ReadNamedBool(objectAttribute, "AllowPrivate");
 
-        if (IsFileLocal(type))
+        if (!suppressed && IsFileLocal(type))
         {
             // a `file` type is visible in its own source file only: neither the generated formatter nor the factory,
             // which live in generated files, can name it (CS0400)
@@ -131,7 +159,7 @@ static class ObjectParser
 
         // the generated formatter lives in another namespace of the same assembly (AllowPrivate nests it inside the
         // type, but the factory still needs to reach it)
-        for (var accessible = type; accessible is not null; accessible = accessible.ContainingType)
+        for (var accessible = suppressed ? null : type; accessible is not null; accessible = accessible.ContainingType)
         {
             if (accessible.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal))
             {
@@ -140,7 +168,7 @@ static class ObjectParser
             }
         }
 
-        for (var container = type.ContainingType; container is not null; container = container.ContainingType)
+        for (var container = suppressed ? null : type.ContainingType; container is not null; container = container.ContainingType)
         {
             if (container.IsGenericType)
             {
@@ -149,7 +177,7 @@ static class ObjectParser
             }
         }
 
-        if (type.IsGenericType)
+        if (!suppressed && type.IsGenericType)
         {
             if (allowPrivate)
             {
@@ -166,7 +194,7 @@ static class ObjectParser
             }
         }
 
-        if (allowPrivate && !IsPartialChain(type))
+        if (!suppressed && allowPrivate && !IsPartialChain(type))
         {
             diagnostics.Add(new DiagnosticInfo(Diagnostics.AllowPrivateRequiresPartial, $"'{typeName}' uses AllowPrivate, so the type (and every containing type) must be declared partial: the formatter is generated as a nested class to reach private members.", typeLocation));
             return Invalid(diagnostics);
@@ -426,7 +454,7 @@ static class ObjectParser
                 valid = false;
                 continue;
             }
-            if (allowPrivate && !SymbolEqualityComparer.Default.Equals(symbol.ContainingType.OriginalDefinition, type.OriginalDefinition)
+            if (!suppressed && allowPrivate && !SymbolEqualityComparer.Default.Equals(symbol.ContainingType.OriginalDefinition, type.OriginalDefinition)
                 && !IsAccessibleFromGeneratedFormatter(context.SemanticModel.Compilation, symbol, setter, type, shadowedBaseType is null ? type : symbol.ContainingType))
             {
                 // the nested formatter has the declaring type's own access rights and nothing more: a base type's
@@ -540,7 +568,7 @@ static class ObjectParser
             // the generated formatter reads and writes this member by name: under [Obsolete(error: true)] that is CS0619
             // inside the generated file, which no pragma lifts, so the type is refused with the fix spelled out. Checked
             // only here, once [IgnoreMember] and the non-keyed non-public members have left (neither is referenced)
-            if (IsObsoleteError(symbol))
+            if (!suppressed && IsObsoleteError(symbol))
             {
                 diagnostics.Add(ObsoleteErrorDiagnostic(typeName, symbol));
                 valid = false;
@@ -583,7 +611,7 @@ static class ObjectParser
             }
 
             var requiredModifier = IsRequiredMember(symbol);
-            if (shadowedBaseType is not null && (setter == SetterKind.Init || requiredModifier))
+            if (!suppressed && shadowedBaseType is not null && (setter == SetterKind.Init || requiredModifier))
             {
                 // the construction shape reaches init-only and required members through the object initializer,
                 // which can only bind the most-derived declaration of a name;
@@ -666,7 +694,8 @@ static class ObjectParser
 
         if (attributedConstructor is not null)
         {
-            if (!IsConstructorAccessible(attributedConstructor, allowPrivate, parameterless: attributedConstructor.Parameters.Length == 0)
+            // (the reflection tier invokes an attributed constructor whatever its accessibility)
+            if ((!suppressed && !IsConstructorAccessible(attributedConstructor, allowPrivate, parameterless: attributedConstructor.Parameters.Length == 0))
                 || !HasOnlyValueParameters(attributedConstructor)
                 || !TryMatchConstructor(context.SemanticModel.Compilation, attributedConstructor, entries, parameterIndexByEntry))
             {
@@ -702,7 +731,9 @@ static class ObjectParser
                 {
                     parameterIndexByEntry[i] = -1;
                 }
-                if (!type.IsValueType)
+                // (the reflection tier falls back to a parameterless constructor of any accessibility, and without one
+                // it still serializes and populates an existing instance: not an error for a suppressed type)
+                if (!type.IsValueType && !suppressed)
                 {
                     diagnostics.Add(new DiagnosticInfo(Diagnostics.NoParameterlessConstructor, $"'{typeName}' needs an accessible parameterless constructor, or a constructor whose parameters all match serialized members by [Key] name or member name (case-insensitive), for deserialization; v3 bound int-keyed parameters by position, v4 binds by name only.", typeLocation));
                     return Invalid(diagnostics);
@@ -736,7 +767,7 @@ static class ObjectParser
         // EnumAsString: a member-level [MessagePackFormatter] owns the member's wire, so it is neither walked nor reported
         var enumNames = new EnumNameNode?[entries.Count];
         var enumNamesModels = new Dictionary<string, EnumNamesModel>(StringComparer.Ordinal);
-        if (ReadNamedBool(objectAttribute, "EnumAsString"))
+        if (!suppressed && ReadNamedBool(objectAttribute, "EnumAsString"))
         {
             var unreachable = false;
             for (int i = 0; i < entries.Count; i++)
@@ -778,7 +809,8 @@ static class ObjectParser
                 anyInit = true;
             }
             anyRequiredModifier |= entry.RequiredModifier;
-            if (entry.Setter == SetterKind.None && parameterIndexByEntry[i] < 0)
+            // (the reflection tier writes a readonly field under AllowPrivate, which generated code cannot: Writable)
+            if ((suppressed ? !entry.Writable : entry.Setter == SetterKind.None) && parameterIndexByEntry[i] < 0)
             {
                 diagnostics.Add(new DiagnosticInfo(Diagnostics.MemberNotSettable, $"'{typeName}.{entry.Name}' has a key but no setter and no matching constructor parameter: it serializes, but its payload is skipped on deserialization.", entry.Location));
             }
@@ -841,6 +873,11 @@ static class ObjectParser
                 LegacyKeyPrefix: legacyKeyByKey.TryGetValue(entry.StringKey, out var legacyKey) ? legacyKey.Prefix : null,
                 LegacyKeySuffix: legacyKeyByKey.TryGetValue(entry.StringKey, out legacyKey) ? legacyKey.Suffix : null,
                 FrameBytes: FrameBytes(entry.Type)));
+        }
+
+        if (suppressed)
+        {
+            return Invalid(diagnostics); // validated; everything below builds what a generated formatter needs
         }
 
         // the generated identifiers (f/v_/has_ + Id) must be unique: a shadowed member's UniqueId (Name_Declarer)
