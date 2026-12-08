@@ -375,12 +375,20 @@ static class ObjectParser
         var legacyKeyByKey = new Dictionary<string, (string Prefix, string Suffix)>(StringComparer.Ordinal);
         // `required` members opted out of serialization: never read, but every generated `new` must still assign them
         var requiredDefaultedMembers = new List<RequiredDefaultModel>();
+        // member name -> the declaration that opts it out, for the MsgPack004 hint (parameters bind case-insensitively)
+        var ignoredMembers = new Dictionary<string, ISymbol>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var (symbol, memberType, setter, shadowedBaseType, qualifyMapKey) in candidates)
         {
             int? intKey = null;
             string? stringKey = null;
-            var ignored = false;
+            // in or out is the nearest declaration's word (see IsIgnoredMember)
+            var ignoredBy = IgnoringDeclaration(symbol);
+            var ignored = ignoredBy is not null;
+            if (ignoredBy is not null && !ignoredMembers.ContainsKey(symbol.Name))
+            {
+                ignoredMembers.Add(symbol.Name, ignoredBy);
+            }
             var rekeyedOverride = false;
             var unreadableDerivedKey = false;
             AttributeData? formatterAttribute = null;
@@ -391,11 +399,9 @@ static class ObjectParser
             foreach (var attribute in MemberAttributes(symbol))
             {
                 var attributeName = attribute.AttributeClass?.ToDisplayString();
-                // [IgnoreDataMember] is an alias for [IgnoreMember] in both tiers (v3's dynamic resolvers honored it
-                // but mpc did not, that inconsistency ends here)
                 if (IsIgnoreAttribute(attribute.AttributeClass))
                 {
-                    ignored = true;
+                    // read by IsIgnoredMember above, declaration by declaration
                 }
                 else if (IsKeyAttribute(attribute.AttributeClass))
                 {
@@ -735,7 +741,7 @@ static class ObjectParser
                 // it still serializes and populates an existing instance: not an error for a suppressed type)
                 if (!type.IsValueType && !suppressed)
                 {
-                    diagnostics.Add(new DiagnosticInfo(Diagnostics.NoParameterlessConstructor, $"'{typeName}' needs an accessible parameterless constructor, or a constructor whose parameters all match serialized members by [Key] name or member name (case-insensitive), for deserialization; v3 bound int-keyed parameters by position, v4 binds by name only.", typeLocation));
+                    diagnostics.Add(new DiagnosticInfo(Diagnostics.NoParameterlessConstructor, $"'{typeName}' needs an accessible parameterless constructor, or a constructor whose parameters all match serialized members by [Key] name or member name (case-insensitive), for deserialization; v3 bound int-keyed parameters by position, v4 binds by name only.{UnmatchedParameterHint(context.SemanticModel.Compilation, type, allowPrivate, entries, ignoredMembers)}", typeLocation));
                     return Invalid(diagnostics);
                 }
             }
@@ -1503,17 +1509,7 @@ static class ObjectParser
             }
         }
 
-        static bool IsOptedOut(ISymbol symbol)
-        {
-            foreach (var attribute in MemberAttributes(symbol))
-            {
-                if (IsIgnoreAttribute(attribute.AttributeClass))
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
+        static bool IsOptedOut(ISymbol symbol) => IsIgnoredMember(symbol);
     }
 
     static string? EnumVariantFormatter(INamedTypeSymbol enumType) => enumType.EnumUnderlyingType?.SpecialType switch
@@ -3735,6 +3731,80 @@ static class ObjectParser
         {
             yield return attribute;
         }
+    }
+
+    // Whether a member is out of the contract. Along an override chain the declarations can disagree, and the nearest one
+    // that says anything decides: an override takes a member out that its base keyed ([IgnoreMember] over [Key]), or
+    // puts one in that its base left out ([Key] over [IgnoreMember]; v2 serialized it, and through 4.0.0 an [IgnoreMember]
+    // anywhere in the chain dropped it without a diagnostic, issue 2125). [IgnoreDataMember] is an alias for
+    // [IgnoreMember] in both tiers (v3's dynamic resolvers honored it but mpc did not, that inconsistency ends here).
+    // Both on one declaration is an opt-out with a dead key (MsgPack110 reports it).
+    // ReflectionObjectFormatter.IsIgnored is the same rule.
+    internal static bool IsIgnoredMember(ISymbol symbol) => IgnoringDeclaration(symbol) is not null;
+
+    // the declaration whose opt-out takes the member out, null for a member that is not ignored
+    static ISymbol? IgnoringDeclaration(ISymbol symbol)
+    {
+        if (symbol is not IPropertySymbol property)
+        {
+            foreach (var attribute in symbol.GetAttributes())
+            {
+                if (IsIgnoreAttribute(attribute.AttributeClass))
+                {
+                    return symbol;
+                }
+            }
+            return null;
+        }
+        for (var current = property; current is not null; current = current.OverriddenProperty)
+        {
+            var keyed = false;
+            foreach (var attribute in current.GetAttributes())
+            {
+                if (IsIgnoreAttribute(attribute.AttributeClass))
+                {
+                    return current;
+                }
+                keyed |= IsKeyAttribute(attribute.AttributeClass);
+            }
+            if (keyed)
+            {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    // MsgPack004 says what a constructor has to look like; this adds what stopped the one with the most parameters:
+    // the parameter that binds no serialized member, and when a member of that name exists and is ignored, where the
+    // opt-out is (an [IgnoreMember] on a base declaration is easy to miss from the derived type)
+    static string UnmatchedParameterHint(
+        Compilation compilation,
+        INamedTypeSymbol type,
+        bool allowPrivate,
+        List<(string Name, ITypeSymbol Type, SetterKind Setter, int IntKey, string StringKey, bool RequiredModifier, LocationInfo? Location, CustomFormatterModel? Custom, string? ShadowedBaseType, bool ExplicitKey, bool Writable, bool NullRejectedOnSet, bool NullRejectedOnGet)> entries,
+        Dictionary<string, ISymbol> ignoredMembers)
+    {
+        var constructor = type.InstanceConstructors
+            .Where(c => c.Parameters.Length > 0 && IsConstructorAccessible(c, allowPrivate, parameterless: false) && HasOnlyValueParameters(c))
+            .OrderByDescending(static c => c.Parameters.Length)
+            .FirstOrDefault();
+        if (constructor is null)
+        {
+            return "";
+        }
+        foreach (var parameter in constructor.Parameters)
+        {
+            if (FindParameterEntry(compilation, entries, parameter, byStringKey: true) >= 0
+                || FindParameterEntry(compilation, entries, parameter, byStringKey: false) >= 0)
+            {
+                continue;
+            }
+            return ignoredMembers.TryGetValue(parameter.Name, out var ignoredBy)
+                ? $" The parameter '{parameter.Name}' names a member that is not serialized: '{ignoredBy.ContainingType.ToDisplayString()}.{ignoredBy.Name}' is marked [IgnoreMember] or [IgnoreDataMember]."
+                : $" The parameter '{parameter.Name}' matches no serialized member.";
+        }
+        return "";
     }
 
     const string DataMemberAttributeName = "System.Runtime.Serialization.DataMemberAttribute";
