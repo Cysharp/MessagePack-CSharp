@@ -11,6 +11,7 @@ namespace MessagePack.SourceGenerator.Analyzers;
 /// [DataContract] (nothing can inherit it into an annotated hierarchy,
 /// so the annotation can never take effect, unsealed classes are exempt: a base member's [Key] is honored through an
 /// annotated derived type), [Key] on a [NonSerialized] field (the field is out in every mode, so the key is dead),
+/// an int [Key] on a member of a type written as a map (the member is keyed by its name, the int is not used),
 /// and [Key] on a non-public member (or a property with a non-public getter) of a
 /// [MessagePackObject] type without AllowPrivate = true (both tiers enumerate public members only there, v3 parity,
 /// so the key is never read; AllowPrivate is a type-wide contract the author has to opt into explicitly).
@@ -51,10 +52,18 @@ public sealed class IneffectiveAnnotationAnalyzer : DiagnosticAnalyzer
         var member = context.Symbol;
         var hasKey = false;
         var hasIgnore = false;
+        int? intKey = null;
         foreach (var attribute in member.GetAttributes())
         {
             var name = attribute.AttributeClass?.ToDisplayString();
-            hasKey |= ObjectParser.IsKeyAttribute(attribute.AttributeClass);
+            if (ObjectParser.IsKeyAttribute(attribute.AttributeClass))
+            {
+                hasKey = true;
+                if (attribute.ConstructorArguments.Length > 0 && attribute.ConstructorArguments[0].Kind != TypedConstantKind.Array && attribute.ConstructorArguments[0].Value is int key)
+                {
+                    intKey = key;
+                }
+            }
             hasIgnore |= ObjectParser.IsIgnoreAttribute(attribute.AttributeClass);
         }
         if (!hasKey && !hasIgnore)
@@ -121,8 +130,25 @@ public sealed class IneffectiveAnnotationAnalyzer : DiagnosticAnalyzer
                 Rule,
                 PickLocation(member),
                 $"'{member.ContainingType.ToDisplayString()}.{member.Name}' carries [Key] but {reason}; without [MessagePackObject(AllowPrivate = true)] (on a partial type) non-public members are skipped, so the [Key] has no effect. Set AllowPrivate = true, make the member public, or remove the [Key]"));
+            return;
+        }
+
+        // A type written as a map keys its members by name, and an int [Key] on one of them is not used: the name wins
+        // (v3's rule, kept by ObjectParser and ReflectionObjectFormatter). Int and string keys on one type are MsgPack002;
+        // this is the same mix, tolerated for v3's sake, so it is said as a warning. A string [Key] is the member's
+        // key there and is fine. Only the member's own declaring type's [MessagePackObject] is judged.
+        if (intKey is { } unused && FindMessagePackObjectAttribute(containingType) is { } mapAttribute && IsWrittenAsAMap(mapAttribute))
+        {
+            context.ReportDiagnostic(Diagnostic.Create(
+                Rule,
+                PickLocation(member),
+                $"'{member.ContainingType.ToDisplayString()}.{member.Name}' carries [Key({unused})], but '{member.ContainingType.ToDisplayString()}' is written as a map keyed by member names ([MessagePackObject(true)] or a KeyNamingPolicy), where an int key is not used: the member is keyed by its name. Remove the [Key], or give it a string key"));
         }
     }
+
+    // the bool overload with true, or the KeyNamingPolicy overload (an int-typed argument), which implies it
+    static bool IsWrittenAsAMap(AttributeData objectAttribute) =>
+        objectAttribute.ConstructorArguments.Length > 0 && objectAttribute.ConstructorArguments[0].Value is true or int;
 
     static bool IsPubliclyReadable(ISymbol member) => member switch
     {

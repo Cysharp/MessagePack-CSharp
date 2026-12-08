@@ -278,7 +278,9 @@ public class GeneratorReflectionParityTests
 [V3::MessagePack.MessagePackObject(true)]
 public class ParityMapIntKey
 {
+#pragma warning disable MsgPack110 // the int key that is not used is what this type is here for
     [V3::MessagePack.Key(0)] public int Value { get; set; }
+#pragma warning restore MsgPack110
 }
 
 [V3::MessagePack.MessagePackObject(true)]
