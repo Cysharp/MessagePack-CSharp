@@ -7,7 +7,7 @@ on:
         description: "tag: Release version (for example, v4.1.0)."
         required: true
       dry-run:
-        description: "dry-run: Build and test packages without creating a release tag or publishing to NuGet."
+        description: "dry-run: Create and clean up a temporary tag and draft release without publishing to NuGet."
         required: true
         default: false
         type: boolean
