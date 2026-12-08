@@ -12,11 +12,6 @@ on:
         default: false
         type: boolean
 
-permissions:
-  actions: write
-  contents: write
-  id-token: write
-
 jobs:
   # for unity. need update package.json from tag
   update-packagejson:
@@ -123,7 +118,14 @@ jobs:
 
   # create release and upload nuget: only after every check above passed on this commit
   create-release:
-    needs: [update-packagejson, build-dotnet, test-netfx, publish-aot, publish-trimmed]
+    needs:
+      [
+        update-packagejson,
+        build-dotnet,
+        test-netfx,
+        publish-aot,
+        publish-trimmed,
+      ]
     uses: ./.github/workflows/_create-release.yaml
     permissions:
       contents: write
