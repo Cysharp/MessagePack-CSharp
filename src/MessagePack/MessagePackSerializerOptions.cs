@@ -108,6 +108,16 @@ public sealed record class MessagePackSerializerOptions
     } = 64 * 1024 * 1024;
 
     /// <summary>
+    /// Requires the input to be exactly one message: data that follows the value is an error instead of being left unread.
+    /// For a consumer that receives one complete message per buffer and must refuse anything else.
+    /// It applies to the entries that are given the whole input, the span and sequence ones and their <see cref="Type"/>-based forms.
+    /// Under a <see cref="MessageProcessor"/> both levels are checked: nothing may follow the envelope, and nothing may follow the value inside it.
+    /// The Stream, PipeReader and buffer-level entries, and <see cref="MessagePackReader"/>, read one value and leave what follows to the caller by contract; they are unaffected.
+    /// Defaults to false.
+    /// </summary>
+    public bool RejectTrailingData { get; init; }
+
+    /// <summary>
     /// Creates options over a new <see cref="MessagePackFormatterResolver"/> for <paramref name="factory"/>, with the resolver's default settings.
     /// To set a resolver property such as <see cref="MessagePackFormatterResolver.HashFloodingResistant"/>, construct the resolver yourself and pass it to the other constructor.
     /// The resolver owns the formatter cache, so build the options once and reuse them: an instance created per call rebuilds every formatter it uses.
