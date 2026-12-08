@@ -477,11 +477,31 @@ public class Rc1AuditRegressionTests
     }
 
     // a `new` property on the key of a virtual base property is separate storage: the generator reports the duplicate
-    // key (MsgPack003), and the reflection tier dropped the derived member without a word
+    // key (MsgPack003), and the reflection tier dropped the derived member without a word. (The generator reports it
+    // for a type with SuppressSourceGeneration too, issue 2234, so the types are compiled here without the generator.)
     [Fact]
     public void NewPropertyOnTheKeyOfAVirtualBaseProperty_IsADuplicateKeyInTheReflectionTier()
     {
-        var exception = Assert.Throws<MessagePackSerializationException>(() => V4.Serialize(new AuditNewKeyReflected()));
+        var type = AnalyzerTestHost.CompileAndLoad(
+            """
+            using MessagePack;
+
+            [MessagePackObject(SuppressSourceGeneration = true)]
+            public class AuditNewKeyBaseReflected
+            {
+                [Key(0)]
+                public virtual int X { get; set; }
+            }
+
+            [MessagePackObject(SuppressSourceGeneration = true)]
+            public class AuditNewKeyReflected : AuditNewKeyBaseReflected
+            {
+                [Key(0)]
+                public new int X { get; set; }
+            }
+            """,
+            withGenerator: false).GetType("AuditNewKeyReflected")!;
+        var exception = Assert.Throws<MessagePackSerializationException>(() => V4.Serialize(type, Activator.CreateInstance(type)));
         Assert.Contains("more than once", exception.Message);
     }
 
@@ -619,20 +639,6 @@ public class AuditGetOnlyOverrideBaseReflected
 public class AuditGetOnlyOverrideReflected : AuditGetOnlyOverrideBaseReflected
 {
     public override int X { get => base.X; }
-}
-
-[MessagePackObject(SuppressSourceGeneration = true)]
-public class AuditNewKeyBaseReflected
-{
-    [Key(0)]
-    public virtual int X { get; set; }
-}
-
-[MessagePackObject(SuppressSourceGeneration = true)]
-public class AuditNewKeyReflected : AuditNewKeyBaseReflected
-{
-    [Key(0)]
-    public new int X { get; set; }
 }
 
 public class AuditSpanViewContractless
