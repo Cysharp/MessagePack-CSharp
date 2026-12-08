@@ -130,7 +130,7 @@ public sealed class SerializableMemberTypeAnalyzer : DiagnosticAnalyzer
             {
                 context.ReportDiagnostic(Diagnostic.Create(
                     Rule,
-                    PickLocation(member),
+                    PickMemberLocation(member, type, context.Compilation),
                     OffenderProperties(offender),
                     offender.ToDisplayString(),
                     $"{type.ToDisplayString()}.{member.Name}",
@@ -399,6 +399,23 @@ public sealed class SerializableMemberTypeAnalyzer : DiagnosticAnalyzer
             }
         }
         return false;
+    }
+
+    // The member walk follows the base types, so the member can be declared in another project. Referenced as source
+    // (a project reference in the IDE is the other project's compilation) its location is in a syntax tree this
+    // compilation does not contain, and Roslyn refuses such a diagnostic: the analyzer faults with AD0001 and the
+    // warning is lost. Referenced as a DLL it has no source location at all. Either way the type under analysis, the
+    // one that inherits the member, is where the report goes; the message names the member.
+    static Location PickMemberLocation(ISymbol member, INamedTypeSymbol type, Compilation compilation)
+    {
+        foreach (var location in member.Locations)
+        {
+            if (location.SourceTree is { } tree && compilation.ContainsSyntaxTree(tree))
+            {
+                return location;
+            }
+        }
+        return PickLocation(type);
     }
 
     static Location PickLocation(ISymbol symbol)
