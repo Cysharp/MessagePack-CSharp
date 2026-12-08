@@ -17,9 +17,8 @@ jobs:
       contents: read
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Cysharp/Actions/.github/actions/checkout@main
         with:
-          persist-credentials: false
           fetch-depth: 0 # avoid shallow clone so nbgv can do its work.
       - uses: ./.github/actions/setup-dotnet
       # pack runs package validation against the released 4.0.0, which rejects an assembly version below the baseline's
@@ -41,9 +40,7 @@ jobs:
       contents: read
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - uses: Cysharp/Actions/.github/actions/checkout@main
       - uses: ./.github/actions/setup-dotnet
       - run: dotnet test tests/MessagePack.Tests.NetFx/MessagePack.Tests.NetFx.csproj -c Release
 
@@ -57,9 +54,7 @@ jobs:
       contents: read
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - uses: Cysharp/Actions/.github/actions/checkout@main
       - uses: ./.github/actions/setup-dotnet
       - run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
       - run: dotnet publish tests/MessagePack.AotCompatibilityTest/MessagePack.AotCompatibilityTest.csproj -c Release -r linux-x64 -p:IlcTreatWarningsAsErrors=true
@@ -82,9 +77,7 @@ jobs:
       contents: read
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - uses: Cysharp/Actions/.github/actions/checkout@main
       - uses: ./.github/actions/setup-dotnet
       - run: dotnet publish tests/MessagePack.Tests.Trimmed/MessagePack.Tests.Trimmed.csproj -c Release -r linux-x64
       - run: ./tests/MessagePack.Tests.Trimmed/bin/Release/net10.0/linux-x64/publish/MessagePack.Tests.Trimmed

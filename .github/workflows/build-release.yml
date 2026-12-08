@@ -42,9 +42,8 @@ jobs:
       COMMIT: ${{ needs.update-packagejson.outputs.sha }}
     steps:
       - run: echo "${COMMIT}"
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: Cysharp/Actions/.github/actions/checkout@main
         with:
-          persist-credentials: false
           ref: ${{ needs.update-packagejson.outputs.sha }}
           fetch-depth: 0
       - uses: ./.github/actions/setup-dotnet
@@ -70,9 +69,8 @@ jobs:
       contents: read
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: Cysharp/Actions/.github/actions/checkout@main
         with:
-          persist-credentials: false
           ref: ${{ needs.update-packagejson.outputs.sha }}
       - uses: ./.github/actions/setup-dotnet
       - run: dotnet test tests/MessagePack.Tests.NetFx/MessagePack.Tests.NetFx.csproj -c Release
@@ -85,9 +83,8 @@ jobs:
       contents: read
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: Cysharp/Actions/.github/actions/checkout@main
         with:
-          persist-credentials: false
           ref: ${{ needs.update-packagejson.outputs.sha }}
       - uses: ./.github/actions/setup-dotnet
       - run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
@@ -108,9 +105,8 @@ jobs:
       contents: read
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: Cysharp/Actions/.github/actions/checkout@main
         with:
-          persist-credentials: false
           ref: ${{ needs.update-packagejson.outputs.sha }}
       - uses: ./.github/actions/setup-dotnet
       - run: dotnet publish tests/MessagePack.Tests.Trimmed/MessagePack.Tests.Trimmed.csproj -c Release -r linux-x64
