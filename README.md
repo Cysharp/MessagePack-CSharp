@@ -1232,6 +1232,28 @@ byte[] bytes = writer.ToArray(); // or writer.WriteTo(span) / WriteTo(bufferWrit
 
 It is a ref struct that holds pooled memory. Dispose it, and never copy it.
 
+To hand the writer to a method of your own, take it by `ref`. A `using` local cannot be passed by `ref` (CS1657), so declare a plain local and dispose it in `finally`:
+
+```csharp
+var writer = new MessagePackWriter();
+try
+{
+    WriteHeader(ref writer);
+    writer.Serialize(arguments, options);
+    return writer.ToArray();
+}
+finally
+{
+    writer.Dispose();
+}
+
+static void WriteHeader(ref MessagePackWriter writer)
+{
+    writer.WriteArrayHeader(2);
+    writer.WriteString("Add");
+}
+```
+
 | Method | Description |
 | --- | --- |
 | `WriteNil` | Writes the MessagePack equivalent of `null`. |
