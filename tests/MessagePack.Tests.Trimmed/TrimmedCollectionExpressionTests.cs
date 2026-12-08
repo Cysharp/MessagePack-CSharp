@@ -22,6 +22,23 @@ public class TrimmedCollectionExpressionTests
         Assert.Equal(new byte[] { 0x91, 0x07 }, Trimmed.Serialize<object>(single, Chains.Contractless));
     }
 
+    // a lazy sequence is viewed the same way: the iterator class of System.Linq, and the state machine of a yield
+    // method, as the IEnumerable<T> they implement
+    [Fact]
+    public void LazySequences()
+    {
+        IEnumerable<TrimColor> linq = new[] { TrimColor.Red, TrimColor.Green, TrimColor.Red }.Where(static x => x == TrimColor.Red);
+        Assert.Equal(new byte[] { 0x92, 0x00, 0x00 }, Trimmed.Serialize<object>(linq, Chains.Default));
+        Assert.Equal(new byte[] { 0x92, 0x00, 0x00 }, Trimmed.Serialize<object>(linq, Chains.Contractless));
+        Assert.Equal(new byte[] { 0x92, 0x01, 0x00 }, Trimmed.Serialize<object>(Yielded(), Chains.Contractless));
+
+        static IEnumerable<TrimColor> Yielded()
+        {
+            yield return TrimColor.Green;
+            yield return TrimColor.Red;
+        }
+    }
+
     [Fact]
     public void ByRuntimeType()
     {
