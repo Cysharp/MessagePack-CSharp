@@ -175,6 +175,27 @@ namespace MessagePack.Tests
             Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.ConvertToJson(Wrap(Array.Empty<byte>(), 32768, compression), options));
         }
 
+        [Theory]
+        [InlineData(32, 5)]
+        [InlineData(32, 6)]
+        [InlineData(32, 7)]
+        [InlineData(64, 5)]
+        [InlineData(64, 6)]
+        [InlineData(64, 7)]
+        [Trait("CWE", "787")]
+        public void Decode_MatchEndingNearOutputEnd_StaysInsideOutput(int bits, int lastLiterals)
+        {
+            // 7 literals, a 4-byte match with offset 1, then the last literals.
+            // The match ends within 8 bytes of the end of the output, where its copy must no longer move 8 bytes at a time.
+            // Decode verifies that the bytes after the output are untouched.
+            byte[] input = new byte[] { 0x70, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x01, 0x00, (byte)(lastLiterals << 4) }
+                .Concat(Enumerable.Repeat((byte)0x42, lastLiterals)).ToArray();
+            byte[] expected = Enumerable.Repeat((byte)0x41, 11).Concat(Enumerable.Repeat((byte)0x42, lastLiterals)).ToArray();
+
+            Assert.Equal(input.Length, Decode(bits, input, expected.Length, out byte[] actual));
+            Assert.Equal(expected, actual);
+        }
+
         private static byte[] CreateLengthRun(bool match, int extensions, bool terminate)
         {
             int prefixLength = match ? 4 : 1;
