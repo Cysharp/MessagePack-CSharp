@@ -543,7 +543,9 @@ static class ObjectParser
                 }
             }
 
-            var memberLocation = LocationInfo.From(symbol);
+            // (a member inherited from a base class of a referenced assembly has no source location: the diagnostic
+            // is put on the type that inherits it, so that it has a file and a line; the message names the member)
+            var memberLocation = LocationInfo.From(symbol) ?? typeLocation;
             var explicitKey = intKey is not null || stringKey is not null;
             if (keyAsPropertyName && intKey is not null)
             {
@@ -3119,7 +3121,9 @@ static class ObjectParser
         }
 
         var isFactory = false;
-        for (var baseType = formatterType.BaseType; baseType is not null; baseType = baseType.BaseType)
+        // (an unbound generic type, typeof(Factory<>), has no base type of its own: its definition has. Without this an
+        // open factory was told it is no factory at all, and never reached the message that says to close it.)
+        for (var baseType = (formatterType.IsUnboundGenericType ? formatterType.OriginalDefinition : formatterType).BaseType; baseType is not null; baseType = baseType.BaseType)
         {
             if (baseType.ToDisplayString() == FormatterFactoryBaseName)
             {

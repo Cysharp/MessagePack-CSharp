@@ -113,7 +113,8 @@ public sealed class FormatterAttributeTypeAnalyzer : DiagnosticAnalyzer
     {
         // the base class itself counts as "factory-shaped" so it gets the abstract message instead of the neither-form
         // one
-        for (var baseType = target; baseType is not null; baseType = baseType.BaseType)
+        // (walked from the definition for an unbound generic type, typeof(Factory<>), which has no base type of its own)
+        for (var baseType = target.IsUnboundGenericType ? target.OriginalDefinition : target; baseType is not null; baseType = baseType.BaseType)
         {
             if (baseType.ToDisplayString() == FactoryBaseName)
             {

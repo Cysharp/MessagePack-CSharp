@@ -466,6 +466,10 @@ public sealed class SerializableMemberTypeAnalyzer : DiagnosticAnalyzer
         readonly HashSet<ITypeSymbol> surrogateTargets = new(SymbolEqualityComparer.Default);
         readonly Dictionary<ITypeSymbol, string> optInFactories = new(SymbolEqualityComparer.Default);
         readonly ConcurrentDictionary<ITypeSymbol, bool> memo = new(SymbolEqualityComparer.Default);
+
+        // for a "not serializable" verdict, the type that caused it (the Plain inside Box<Plain>), so that a second
+        // occurrence of the outer type names the same cause as the first instead of the outer type itself
+        readonly ConcurrentDictionary<ITypeSymbol, ITypeSymbol> memoOffender = new(SymbolEqualityComparer.Default);
         Compilation compilation = null!;
 
         public static Registry Build(Compilation compilation, INamedTypeSymbol formatterInterface)
@@ -667,7 +671,7 @@ public sealed class SerializableMemberTypeAnalyzer : DiagnosticAnalyzer
             {
                 if (!known)
                 {
-                    offender = type;
+                    offender = memoOffender.TryGetValue(type, out var cause) ? cause : type;
                 }
                 return known;
             }
@@ -714,11 +718,59 @@ public sealed class SerializableMemberTypeAnalyzer : DiagnosticAnalyzer
             var leansOnOuter = result && lowestAssumption < mine;
             if (!leansOnOuter)
             {
+                if (!result)
+                {
+                    memoOffender[type] = offender; // before the verdict: a reader that sees the verdict finds its cause
+                }
                 memo[type] = result;
             }
             lowestAssumption = leansOnOuter ? Math.Min(outer, lowestAssumption) : outer;
             return result;
         }
+
+        // A generic [MessagePackObject] has a formatter, and serializes its type arguments wherever a member is typed
+        // by them: Box<T> { T Item } closed over an unannotated Plain fails at run time with "Plain is not found". What
+        // the definition leaves open (a type parameter passes, "judged at the closed instantiation") is judged here.
+        // Only the members whose declared type mentions a type parameter are looked at: the others were judged when
+        // the definition itself was analyzed, and a parameter no member is typed by is not serialized.
+        bool TypeArgumentsItSerializesAreServed(INamedTypeSymbol type, ref ITypeSymbol offender)
+        {
+            if (!type.IsGenericType || type.IsUnboundGenericType || SymbolEqualityComparer.Default.Equals(type, type.OriginalDefinition)
+                || FindAttribute(type, MessagePackObjectAttributeName) is not { } objectAttribute
+                || FindAttribute(type, UnionTagAttributeName) is not null)
+            {
+                return true;
+            }
+            var keyAsPropertyName = objectAttribute.ConstructorArguments.Length > 0 && objectAttribute.ConstructorArguments[0].Value is true or int;
+            var allowPrivate = ReadNamedBool(objectAttribute, "AllowPrivate");
+            foreach (var (member, memberType) in SerializedMembers(type, keyAsPropertyName, allowPrivate))
+            {
+                var declaredType = member.OriginalDefinition switch
+                {
+                    IPropertySymbol property => property.Type,
+                    IFieldSymbol field => field.Type,
+                    _ => null,
+                };
+                if (declaredType is null || !MentionsTypeParameter(declaredType) || HasAttributeOn(member, FormatterAttributeName))
+                {
+                    continue;
+                }
+                if (!IsSerializable(memberType, ref offender))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        static bool MentionsTypeParameter(ITypeSymbol type) => type switch
+        {
+            ITypeParameterSymbol => true,
+            IArrayTypeSymbol array => MentionsTypeParameter(array.ElementType),
+            INamedTypeSymbol named => named.TypeArguments.Any(static argument => MentionsTypeParameter(argument))
+                || (named.ContainingType is { } container && MentionsTypeParameter(container)),
+            _ => false,
+        };
 
         bool ComputeNamedSerializable(INamedTypeSymbol type, ref ITypeSymbol offender)
         {
@@ -737,7 +789,7 @@ public sealed class SerializableMemberTypeAnalyzer : DiagnosticAnalyzer
                 // served by the Default chain's reflection tail (SG stays out, v3-parity)
                 || FindAttribute(type, DataContractAttributeName) is not null)
             {
-                return true;
+                return TypeArgumentsItSerializesAreServed(type, ref offender);
             }
             // type-level [MessagePackFormatter] registers through the annotated assembly's generated factory,
             // but only for non-generic types (MsgPack014 territory otherwise)

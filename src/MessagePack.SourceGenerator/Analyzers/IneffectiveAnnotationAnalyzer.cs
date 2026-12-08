@@ -12,6 +12,7 @@ namespace MessagePack.SourceGenerator.Analyzers;
 /// so the annotation can never take effect, unsealed classes are exempt: a base member's [Key] is honored through an
 /// annotated derived type), [Key] on a [NonSerialized] field (the field is out in every mode, so the key is dead),
 /// an int [Key] on a member of a type written as a map (the member is keyed by its name, the int is not used),
+/// a [UnionTag] of an inheritance union that names an abstract type or an interface (no value has that runtime type),
 /// and [Key] on a non-public member (or a property with a non-public getter) of a
 /// [MessagePackObject] type without AllowPrivate = true (both tiers enumerate public members only there, v3 parity,
 /// so the key is never read; AllowPrivate is a type-wide contract the author has to opt into explicitly).
@@ -45,6 +46,37 @@ public sealed class IneffectiveAnnotationAnalyzer : DiagnosticAnalyzer
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
         context.RegisterSymbolAction(AnalyzeMember, SymbolKind.Property, SymbolKind.Field);
+        context.RegisterSymbolAction(AnalyzeUnionRoot, SymbolKind.NamedType);
+    }
+
+    // An inheritance union (an interface or an abstract class with [UnionTag]) writes a value under the tag of its
+    // exact runtime type, in the generated formatter and in the reflection tier alike. No value's runtime type is
+    // abstract or an interface, so a case that names one is never written. It reads like "the types below it are
+    // covered", which they are not: a Leaf : Mid serialized as Root with [UnionTag(typeof(Mid), 0)] is no case of Root
+    // (the generated formatter throws for it, the reflection tier writes nil). A pattern union is another matter: it
+    // holds whatever is assignable to a case, so an interface case is an ordinary one there.
+    static void AnalyzeUnionRoot(SymbolAnalysisContext context)
+    {
+        var root = (INamedTypeSymbol)context.Symbol;
+        if (!(root.TypeKind == TypeKind.Interface || (root.TypeKind == TypeKind.Class && root.IsAbstract)))
+        {
+            return;
+        }
+        foreach (var attribute in root.GetAttributes())
+        {
+            if (!UnionParser.IsUnionTagAttribute(attribute.AttributeClass)
+                || UnionParser.ResolveCaseType(attribute, root) is not INamedTypeSymbol caseType
+                || !(caseType.TypeKind == TypeKind.Interface || caseType.IsAbstract))
+            {
+                continue;
+            }
+            var kind = caseType.TypeKind == TypeKind.Interface ? "an interface" : "abstract";
+            var location = attribute.ApplicationSyntaxReference?.GetSyntax(context.CancellationToken).GetLocation() ?? PickLocation(root);
+            context.ReportDiagnostic(Diagnostic.Create(
+                Rule,
+                location,
+                $"'{root.ToDisplayString()}': the [UnionTag] case type '{caseType.ToDisplayString()}' is {kind}; a value is written under the tag of its exact runtime type, which is never {kind}, so this case is never written and the types below it are not covered by it. Declare the concrete types on '{root.ToDisplayString()}'"));
+        }
     }
 
     static void AnalyzeMember(SymbolAnalysisContext context)
