@@ -177,6 +177,26 @@ public partial class RejectTrailingDataTests
         }
     }
 
+    [Theory]
+    [MemberData(nameof(Processors))]
+    public void UnderAProcessor_AnIncompleteMessage_IsStillAnError(string processor, MessagePackSerializerOptions lenient)
+    {
+        // "exactly one message" has a lower bound too: an envelope cut short is refused, by the processor's own decode
+        // where the boundary search only says that more bytes are needed
+        _ = processor;
+        var strict = lenient with { RejectTrailingData = true };
+        byte[] one = V4.Serialize(new string('a', 4000), lenient);
+        foreach (var cut in new[] { 1, 2, 5, one.Length / 2 })
+        {
+            var truncated = one[..^cut];
+            foreach (var (entry, read) in Entries<string>())
+            {
+                var exception = Record.Exception(() => read(truncated, strict));
+                Assert.True(exception is MessagePackSerializationException, $"{entry}, {cut} bytes cut: {exception?.GetType().Name ?? "no exception"}: {exception?.Message}");
+            }
+        }
+    }
+
     [Fact]
     public async Task EntriesThatReadOneValueAndLeaveTheRest_AreUnaffected()
     {
