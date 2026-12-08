@@ -196,11 +196,6 @@ static class ObjectParser
 
         if (!suppressed && type.IsGenericType)
         {
-            if (allowPrivate)
-            {
-                diagnostics.Add(new DiagnosticInfo(Diagnostics.UnsupportedType, $"'{typeName}' is skipped: AllowPrivate on generic types is not supported yet (served by the reflection tier of the Default chain; DefaultAot has none).", typeLocation));
-                return Invalid(diagnostics);
-            }
             foreach (var typeParameter in type.TypeParameters)
             {
                 if (CollidesWithGeneratedCode(typeParameter.Name, context.SemanticModel.Compilation))
@@ -980,7 +975,9 @@ static class ObjectParser
         // accessibility scope; what that run adds is registered by a factory nested in the partial type (see
         // ObjectEmitter), the one place that can spell those types
         var privateHarvestedBuiltIns = new List<HarvestedBuiltInModel>();
-        if (allowPrivate)
+        // (not for a generic type: the factory that registers these lives in the type and registers through a module
+        // initializer, which a generic type cannot hold (CS8816); the chains with a run-time tier still serve them)
+        if (allowPrivate && !type.IsGenericType)
         {
             var scopedGenerics = new Dictionary<string, HarvestedGenericModel>();
             var scopedBuiltIns = new Dictionary<string, HarvestedBuiltInModel>();
@@ -1029,16 +1026,23 @@ static class ObjectParser
             ? fullTypeName + ".GeneratedMessagePackFormatter"
             : "global::MessagePack.Generated." + formatterName;
 
-        var typeParameterList = type.IsGenericType
+        // A generic type's formatter is generic over the buffers and the type's own parameters, Box<T> ->
+        // BoxFormatter<TWriteBuffer, TReadBuffer, T>. Under AllowPrivate the formatter is nested in the type, so the
+        // type's parameters are already in scope: Box<T>.GeneratedMessagePackFormatter<TWriteBuffer, TReadBuffer>, with
+        // neither parameters nor constraints of its own to repeat, and closed through the type (Box<int>.Generated...).
+        var nestedInGeneric = allowPrivate && type.IsGenericType;
+        var typeParameterList = type.IsGenericType && !nestedInGeneric
             ? string.Join(", ", type.TypeParameters.Select(static p => Identifier(p.Name)))
             : "";
-        var whereClauses = type.IsGenericType ? BuildWhereClauses(type) : new EquatableArray<string>([]);
+        var whereClauses = type.IsGenericType && !nestedInGeneric ? BuildWhereClauses(type) : new EquatableArray<string>([]);
         var openTypeOf = type.IsGenericType
             ? StripTypeArguments(fullTypeName) + "<" + new string(',', type.TypeParameters.Length - 1) + ">"
             : fullTypeName;
-        var openFormatterTypeOf = type.IsGenericType
-            ? formatterReference + "<" + new string(',', type.TypeParameters.Length + 1) + ">"
-            : "";
+        var openFormatterTypeOf = !type.IsGenericType
+            ? ""
+            : nestedInGeneric
+                ? openTypeOf + ".GeneratedMessagePackFormatter<,>"
+                : formatterReference + "<" + new string(',', type.TypeParameters.Length + 1) + ">";
 
         if (type.IsGenericType)
         {
@@ -1512,11 +1516,35 @@ static class ObjectParser
     }
 
     // the serialized member types of a closed generic [MessagePackObject] instantiation, substituted. The same public
-    // instance property/field sweep the model parse uses (AllowPrivate is not supported on generic types), minus the
+    // instance property/field sweep the model parse uses (every member under AllowPrivate, see below), minus the
     // opted-out members; a member that the parse would refuse for another reason still harvests, which only adds a
     // registration the formatter never asks for.
     static IEnumerable<ITypeSymbol> ClosedSerializedMemberTypes(INamedTypeSymbol closed)
     {
+        if (DeclaresAllowPrivate(closed.OriginalDefinition))
+        {
+            // the definition's formatter reaches every member (AllowPrivate): the same sweep without the accessibility
+            // filter. A member that carries no key outside map mode only adds a registration nothing asks for.
+            for (var level = closed; level is not null && level.SpecialType != SpecialType.System_Object && level.SpecialType != SpecialType.System_ValueType; level = level.BaseType)
+            {
+                foreach (var member in level.GetMembers())
+                {
+                    switch (member)
+                    {
+                        case IPropertySymbol { IsStatic: false, IsIndexer: false, IsImplicitlyDeclared: false, ExplicitInterfaceImplementations.Length: 0 } property
+                            when property.GetMethod is not null && !IsIgnoredMember(property):
+                            yield return property.Type;
+                            break;
+                        case IFieldSymbol { IsStatic: false, IsConst: false, IsImplicitlyDeclared: false } field
+                            when !HasAttribute(field, NonSerializedAttributeName) && !IsIgnoredMember(field):
+                            yield return field.Type;
+                            break;
+                    }
+                }
+            }
+            yield break;
+        }
+
         for (var current = closed; current is not null && current.SpecialType != SpecialType.System_Object && current.SpecialType != SpecialType.System_ValueType; current = current.BaseType)
         {
             foreach (var member in current.GetMembers())
@@ -1536,6 +1564,18 @@ static class ObjectParser
         }
 
         static bool IsOptedOut(ISymbol symbol) => IsIgnoredMember(symbol);
+    }
+
+    static bool DeclaresAllowPrivate(INamedTypeSymbol definition)
+    {
+        foreach (var attribute in definition.GetAttributes())
+        {
+            if (attribute.AttributeClass?.ToDisplayString() == MessagePackObjectAttributeName)
+            {
+                return ReadNamedBool(attribute, "AllowPrivate");
+            }
+        }
+        return false;
     }
 
     static string? EnumVariantFormatter(INamedTypeSymbol enumType) => enumType.EnumUnderlyingType?.SpecialType switch
@@ -2792,7 +2832,7 @@ static class ObjectParser
     // The private-scope factory (ObjectEmitter's MessagePackPrivateTypesFactory) constructs a harvested closure's
     // formatter by name, so the name is given only when this compilation generates that formatter: the generated
     // factory matches harvested closures against the generated models, this is the same gate decided from the
-    // definition (a suppressed, AllowPrivate (unsupported on generics), inaccessible or file-local definition has
+    // definition (a suppressed, AllowPrivate (its formatter is nested in the type), inaccessible or file-local definition has
     // no open formatter to close).
     static string GeneratedOpenFormatterName(INamedTypeSymbol definition)
     {
@@ -3672,7 +3712,9 @@ static class ObjectParser
         }
         foreach (var declaration in chain)
         {
-            declarations.Add($"partial {Keyword(declaration)} {Identifier(declaration.Name)}");
+            // (the parameters by name; a partial declaration need not repeat the constraints)
+            var parameters = declaration.TypeParameters.Length == 0 ? "" : "<" + string.Join(", ", declaration.TypeParameters.Select(static p => Identifier(p.Name))) + ">";
+            declarations.Add($"partial {Keyword(declaration)} {Identifier(declaration.Name)}{parameters}");
         }
         return new EquatableArray<string>([.. declarations]);
 
