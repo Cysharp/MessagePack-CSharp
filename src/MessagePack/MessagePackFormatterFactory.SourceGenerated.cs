@@ -151,9 +151,20 @@ public sealed class SourceGeneratedFormatterFactory : MessagePackFormatterFactor
 #endif
         var valueArguments = type.GetGenericArguments();
         var arguments = new Type[valueArguments.Length + 2];
-        arguments[0] = writeBufferType;
-        arguments[1] = readBufferType;
-        valueArguments.CopyTo(arguments, 2);
+        if (openFormatter.DeclaringType is { IsGenericTypeDefinition: true })
+        {
+            // an AllowPrivate type's formatter is nested in the type, Box<T>.GeneratedMessagePackFormatter<TWriteBuffer,
+            // TReadBuffer>: a nested generic's parameters are its container's first, then its own
+            valueArguments.CopyTo(arguments, 0);
+            arguments[valueArguments.Length] = writeBufferType;
+            arguments[valueArguments.Length + 1] = readBufferType;
+        }
+        else
+        {
+            arguments[0] = writeBufferType;
+            arguments[1] = readBufferType;
+            valueArguments.CopyTo(arguments, 2);
+        }
         Type closed;
         try
         {

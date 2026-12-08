@@ -36,15 +36,15 @@ static class FactoryEmitter
             .OrderBy(static m => m.FullTypeName, StringComparer.Ordinal)
             .ToArray();
         // harvested closed instantiations, joined against the open models that actually exist (a suppressed or invalid
-        // definition never got a model, drop its harvest); nested (AllowPrivate)
-        // formatters are skipped: their closed form lives inside the user's type and the MakeGenericType fallback still
-        // serves them on CoreCLR. The value is the open formatter reference: object and generic-union models alike.
+        // definition never got a model, drop its harvest). The value is the open formatter reference, object and
+        // generic-union models alike; NestedGenericFormatter for an AllowPrivate one, whose formatter is nested in the
+        // type and is named through the closed type (see ClosedFormatterConstruction).
         var genericByOpen = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var model in ordered)
         {
-            if (model.OpenFormatterTypeOf.Length > 0 && !model.EmitNested)
+            if (model.OpenFormatterTypeOf.Length > 0)
             {
-                genericByOpen[model.OpenTypeOf] = model.FormatterReference;
+                genericByOpen[model.OpenTypeOf] = model.EmitNested ? NestedGenericFormatter : model.FormatterReference;
             }
         }
         foreach (var model in orderedUnions)
@@ -138,7 +138,7 @@ static class FactoryEmitter
         }
         foreach (var instantiation in harvestedInstantiations)
         {
-            entries.Add((instantiation.TypeHash, [$"if (type == typeof({instantiation.ClosedTypeName})) return new {genericByOpen[instantiation.OpenTypeOf]}<TWriteBuffer, TReadBuffer, {string.Join(", ", instantiation.TypeArguments)}>();"]));
+            entries.Add((instantiation.TypeHash, [$"if (type == typeof({instantiation.ClosedTypeName})) return {ClosedFormatterConstruction(genericByOpen[instantiation.OpenTypeOf], instantiation)};"]));
         }
         foreach (var builtIn in harvestedBuiltIns)
         {
@@ -352,6 +352,16 @@ static class FactoryEmitter
         writer.Line("#endif");
     }
 
+    // genericByOpen's value for an AllowPrivate generic type
+    const string NestedGenericFormatter = "";
+
+    // the formatter of a closed instantiation: the open formatter closed over the buffers and the type arguments, or,
+    // for an AllowPrivate type, the formatter nested in the closed type itself, generic over the buffers only
+    static string ClosedFormatterConstruction(string openFormatter, HarvestedGenericModel instantiation) =>
+        openFormatter.Length == 0
+            ? $"new {instantiation.ClosedTypeName}.GeneratedMessagePackFormatter<TWriteBuffer, TReadBuffer>()"
+            : $"new {openFormatter}<TWriteBuffer, TReadBuffer, {string.Join(", ", instantiation.TypeArguments)}>()";
+
     /// <summary>
     /// Emits the generated half of a [MessagePackSerializable]-annotated partial factory class: the
     /// MessagePackFormatterFactory base, an Instance, static closed constructions for the class's harvested root
@@ -365,9 +375,9 @@ static class FactoryEmitter
         var genericByOpen = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (obj, union) in models)
         {
-            if (obj is { OpenFormatterTypeOf.Length: > 0, EmitNested: false })
+            if (obj is { OpenFormatterTypeOf.Length: > 0 })
             {
-                genericByOpen[obj.OpenTypeOf] = obj.FormatterReference;
+                genericByOpen[obj.OpenTypeOf] = obj.EmitNested ? NestedGenericFormatter : obj.FormatterReference;
             }
             if (union is { OpenFormatterTypeOf.Length: > 0 })
             {
@@ -398,7 +408,7 @@ static class FactoryEmitter
         var entries = new List<(uint Hash, string[] Lines)>();
         foreach (var instantiation in instantiations)
         {
-            entries.Add((instantiation.TypeHash, [$"if (type == typeof({instantiation.ClosedTypeName})) return new {genericByOpen[instantiation.OpenTypeOf]}<TWriteBuffer, TReadBuffer, {string.Join(", ", instantiation.TypeArguments)}>();"]));
+            entries.Add((instantiation.TypeHash, [$"if (type == typeof({instantiation.ClosedTypeName})) return {ClosedFormatterConstruction(genericByOpen[instantiation.OpenTypeOf], instantiation)};"]));
         }
         foreach (var builtIn in model.HarvestedBuiltIns)
         {

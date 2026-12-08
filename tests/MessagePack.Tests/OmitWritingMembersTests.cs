@@ -359,11 +359,13 @@ public class OmitWritingMembersTests
         }
         """, "SuppressSourceGeneration")]
     [InlineData("a type the generator skips", """
-        [MessagePackObject(true, OmitWritingMembers = OmitWritingMembersPolicy.Null, AllowPrivate = true)]
-        public partial class T<TItem>
+        public class Outer<TItem>
         {
-            string? name;
-            public string? Read() => name;
+            [MessagePackObject(true, OmitWritingMembers = OmitWritingMembersPolicy.Null)]
+            public class T
+            {
+                public string? Name { get; set; }
+            }
         }
         """, "source-generated formatter")]
     public void WhereTheOptionCannotApply_ItIsAnError(string where, string types, string says)
