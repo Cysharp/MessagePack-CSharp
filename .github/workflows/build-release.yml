@@ -149,26 +149,8 @@ jobs:
       release-format: "{0}"
     secrets: inherit
 
-  set-release-prerelease:
-    needs: [validate-release, create-release]
-    permissions:
-      contents: write
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Mark prerelease draft
-        run: |
-          if [[ "${VERSION%%+*}" == *-* ]]; then
-            gh release edit "$TAG" --prerelease
-          fi
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.validate-release.outputs.tag }}
-          VERSION: ${{ needs.validate-release.outputs.version }}
-
   publish-package:
-    needs: [validate-release, set-release-prerelease]
+    needs: [validate-release, create-release]
     permissions:
       contents: read
       id-token: write
