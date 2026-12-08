@@ -203,13 +203,11 @@ static class UnionParser
         }
         if (type.IsGenericType)
         {
-            // generic roots exist for pattern unions only (union Result<T>(T,
-            // Error)): an inheritance union would need open-vs-open assignability semantics that v3 never defined
-            if (!isPatternUnion)
-            {
-                diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidUnion, $"'{typeName}': generic [UnionTag] roots are supported only for unions (a C# union declaration or a [Union]-pattern type).", typeLocation));
-                return Invalid(diagnostics);
-            }
+            // A generic root: a pattern union (union Result<T>(T, Error)), or an inheritance root (IFoo<T>,
+            // Animal<T>). The second is declared once for all of its constructions, with the reflection tier's
+            // meaning: the cases are the closed types the attributes name, a case belongs to the root when it derives
+            // from or implements one of its constructions (IsAssignableTo), and whether it fits the construction a
+            // payload is read as is checked there, at run time (UnionEmitter).
             foreach (var typeParameter in type.TypeParameters)
             {
                 if (ObjectParser.CollidesWithGeneratedCode(typeParameter.Name, context.SemanticModel.Compilation))
@@ -259,9 +257,11 @@ static class UnionParser
                 valid = false;
                 continue;
             }
-            if (!isPatternUnion && caseType is INamedTypeSymbol { IsGenericType: true })
+            if (!isPatternUnion && caseType is INamedTypeSymbol { IsUnboundGenericType: true })
             {
-                diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidUnion, $"'{typeName}': generic [UnionTag] case type '{caseType.ToDisplayString()}' is not supported yet.", typeLocation));
+                // a closed generic case (typeof(Foo<int>)) is a type like any other; an unbound one names no type a
+                // value could have, and the reflection tier cannot serve it either
+                diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidUnion, $"'{typeName}': the [UnionTag] case type '{caseType.ToDisplayString()}' is an unbound generic type; name the closed types that can occur (typeof(Foo<int>)).", typeLocation));
                 valid = false;
                 continue;
             }
@@ -460,22 +460,28 @@ static class UnionParser
     static UnionParseResult Invalid(List<DiagnosticInfo> diagnostics) =>
         new(null, new EquatableArray<DiagnosticInfo>([.. diagnostics]));
 
+    // A generic root stands for all of its constructions, so a case belongs to it when it derives from or implements
+    // any one of them (Dog : Animal<double> under Animal<T>).
     static bool IsAssignableTo(INamedTypeSymbol caseType, INamedTypeSymbol baseType)
     {
         for (var current = caseType.BaseType; current is not null; current = current.BaseType)
         {
-            if (SymbolEqualityComparer.Default.Equals(current, baseType))
+            if (IsTheRoot(current, baseType))
             {
                 return true;
             }
         }
         foreach (var implemented in caseType.AllInterfaces)
         {
-            if (SymbolEqualityComparer.Default.Equals(implemented, baseType))
+            if (IsTheRoot(implemented, baseType))
             {
                 return true;
             }
         }
         return false;
+
+        static bool IsTheRoot(INamedTypeSymbol candidate, INamedTypeSymbol root) => root.IsGenericType
+            ? SymbolEqualityComparer.Default.Equals(candidate.OriginalDefinition, root.OriginalDefinition)
+            : SymbolEqualityComparer.Default.Equals(candidate, root);
     }
 }

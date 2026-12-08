@@ -24,6 +24,8 @@ static class UnionEmitter
     {
         var writer = CodeWriter.Rent();
         var valueType = model.IsStructRoot ? model.FullTypeName : model.FullTypeName + "?";
+        // IFoo<T> or Animal<T> with [UnionTag]: the cases are closed types, related to the root by run-time checks only
+        var genericInheritanceRoot = !model.IsPatternUnion && model.TypeParameterList.Length > 0;
 
         writer.FileHeader();
         writer.Line();
@@ -118,12 +120,12 @@ static class UnionEmitter
                     }
                 }
                 writer.Line("state.Enter();");
-                if (model.TypeParameterList.Length > 0 || model.IsPatternUnion)
+                if (model.IsPatternUnion)
                 {
-                    // generic roots cannot dispatch on exact runtime type (a case may be a type parameter), and a
-                    // pattern union holds whatever is assignable to a case (an int[] in an IEnumerable<int> case):
-                    // `is` matching in attribute order decides, so an instance assignable to several cases takes the
-                    // first tag. Inheritance unions keep v3's exact runtime-type dispatch.
+                    // a pattern union holds whatever is assignable to a case (an int[] in an IEnumerable<int> case, and
+                    // a case of a generic one may be a type parameter): `is` matching in attribute order decides, so an
+                    // instance assignable to several cases takes the first tag. Inheritance unions keep v3's exact
+                    // runtime-type dispatch, a generic root included (its cases are closed types).
                     var caseIndex = 0;
                     var first = true;
                     foreach (var unionCase in model.Cases)
@@ -157,7 +159,10 @@ static class UnionEmitter
                         {
                             writer.Line("buffer.WriteArrayHeader(2);");
                             writer.Line($"buffer.WriteInt32({Tag(unionCase)});");
-                            writer.Line($"{unionCase.FieldName}.Serialize(ref buffer, ref state, ({unionCase.TypeName}){heldValue});");
+                            // (through object under a generic root: C# has no direct cast from Animal<T> to Dog)
+                            writer.Line(genericInheritanceRoot
+                                ? $"{unionCase.FieldName}.Serialize(ref buffer, ref state, ({unionCase.TypeName})(object){heldValue});"
+                                : $"{unionCase.FieldName}.Serialize(ref buffer, ref state, ({unionCase.TypeName}){heldValue});");
                         }
                     }
                     using (writer.Block("else"))
@@ -210,7 +215,32 @@ static class UnionEmitter
                                 ? $"var v = value is {unionCase.TypeName} existing ? existing : default;"
                                 : $"var v = value is {unionCase.TypeName} existing && existing.GetType() == typeof({unionCase.TypeName}) ? existing : null;");
                             writer.Line($"{unionCase.FieldName}.Deserialize(ref buffer, ref state, ref v);");
-                            writer.Line("value = v;");
+                            if (genericInheritanceRoot)
+                            {
+                                // The root is declared once for all of its constructions, and this case fits some of
+                                // them (Foo<string> is no IFoo<int>): its tag in a payload read as another is a data
+                                // error, in the reflection tier's words
+                                if (!unionCase.IsValueType)
+                                {
+                                    using (writer.Block("if (v is null)"))
+                                    {
+                                        writer.Line("value = null;");
+                                        writer.Line("break;");
+                                    }
+                                }
+                                using (writer.Block($"if ((object)v is {model.FullTypeName} assignable)"))
+                                {
+                                    writer.Line("value = assignable;");
+                                }
+                                using (writer.Block("else"))
+                                {
+                                    writer.Line($"throw new MessagePackSerializationException($\"The payload holds the union case '{{typeof({unionCase.TypeName}).FullName}}', which is declared on '{{typeof({model.FullTypeName}).FullName}}' but is not assignable to it.\");");
+                                }
+                            }
+                            else
+                            {
+                                writer.Line("value = v;");
+                            }
                         }
                         writer.Line("break;");
                     }
