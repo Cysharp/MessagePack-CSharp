@@ -36,7 +36,7 @@ jobs:
   # and the net48 test project is the only thing that executes them; it is Windows-only (IsTestProject is false
   # elsewhere), so the Linux job above never runs it.
   test-netfx:
-    runs-on: windows-latest
+    runs-on: windows-2025
     permissions:
       contents: read
     timeout-minutes: 20
