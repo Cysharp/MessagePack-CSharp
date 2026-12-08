@@ -156,6 +156,23 @@ public class HubProtocolFixtureTests
     }
 
     [Fact]
+    public void Write_LazySequenceArgument_IsItsElements()
+    {
+        // a LINQ result passed as an argument is an iterator object of System.Linq. The protocol writes an argument by
+        // its runtime type, and with the default options (the contractless tier) the iterator went out as an empty
+        // map: the elements were not sent, and nothing said so.
+        IEnumerable<int> values = new[] { 3, 1, 2 }.Where(static x => x > 1);
+        Assert.False(values.GetType().IsVisible);
+        var bytes = Protocol.GetMessageBytes(new InvocationMessage("Echo", [values])).ToArray();
+        Assert.True(bytes.AsSpan().IndexOf(MessagePackSerializer.Serialize(new[] { 3, 2 })) > 0);
+
+        var input = new ReadOnlySequence<byte>(bytes);
+        Assert.True(Protocol.TryParseMessage(ref input, new FixtureBinder(new InvocationMessage("Echo", [new List<int>()])), out var parsed));
+        var invocation = Assert.IsType<InvocationMessage>(parsed);
+        Assert.Equal([3, 2], Assert.IsType<List<int>>(invocation.Arguments[0]));
+    }
+
+    [Fact]
     public void DefaultOptions_ContractlessAndEnumNames()
     {
         // attribute-less types go on the wire as maps and enums as their names, matching the official defaults

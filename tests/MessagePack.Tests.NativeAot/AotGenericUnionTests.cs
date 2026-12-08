@@ -63,7 +63,7 @@ public class AotGenericUnionTests
         var back = V4.Deserialize<AotGenericUnionHolder>(bytes, Options);
         Assert.Equal(5, Assert.IsType<AotShapeBox<int>>(back.Ints).Item);
         Assert.Equal("s", Assert.IsType<AotShapeBox<string>>(back.Strings).Item);
-        Assert.Equal([0.5], Assert.IsType<AotColumn<double>>(back.Column).Values);
+        Assert.Equal([0.5], Assert.IsType<AotColumn<double>>(back.Column).Values!);
 
         // a declared case that does not fit the construction being read is a data error
         var asStrings = V4.Serialize<IAotShape<string>>(new AotShapeBox<string> { Item = "s" }, Options);

@@ -12,11 +12,13 @@ namespace MessagePack;
 /// A collection expression assigned to <c>IReadOnlyList&lt;T&gt;</c>, <c>IReadOnlyCollection&lt;T&gt;</c> or
 /// <c>IEnumerable&lt;T&gt;</c> is one more: its runtime type is a list the compiler synthesizes into the user's assembly,
 /// with no constructor a formatter could use and no members, and the <c>IReadOnlyList&lt;T&gt;</c> it implements is
-/// what serializes.
+/// what serializes. So is a lazy sequence: a LINQ result is an iterator class of the framework, a <c>yield</c> method's
+/// a state machine the compiler synthesizes, and the <c>IEnumerable&lt;T&gt;</c> it implements is what serializes
+/// (the contractless tier took such a value for an object without members and wrote an empty map).
 /// </summary>
 static class RuntimeTypeView
 {
-    [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "GetInterfaces only looks for the IReadOnlyList<T> of a compiler-synthesized list; if trimming removed that interface from the type, the type is returned as it is and is served, or refused, exactly as before this view existed")]
+    [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "GetInterfaces only looks for the IReadOnlyList<T> or IEnumerable<T> of a type nobody declared (a compiler-synthesized list, an iterator); if trimming removed that interface from the type, the type is returned as it is and is served, or refused, exactly as before this view existed")]
     public static Type Normalize(Type type)
     {
         if (type.IsVisible)
@@ -38,29 +40,59 @@ static class RuntimeTypeView
                 }
             }
         }
-        if (type.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false))
+        if (IsNobodysDeclaration(type))
         {
-            // what a collection expression is at run time (<>z__ReadOnlyArray<T> and its siblings), told by its shape
-            // and not by those names: a compiler-generated type that is a list. An iterator (yield) is compiler-
-            // generated too but only an IEnumerable<T>, and a non-visible list of the user's own is not compiler-
-            // generated: neither is touched.
+            // A type the application did not write and cannot name, told by its shape and not by its name: a list
+            // (what a collection expression is at run time, <>z__ReadOnlyArray<T> and its siblings) is served as that
+            // list, any other sequence (a LINQ iterator, a yield state machine) as that sequence. Left alone: one that
+            // is a list or a sequence of two element types (there is no one to serialize as), and a grouping, whose
+            // key the elements alone would drop.
             Type? list = null;
+            Type? sequence = null;
             foreach (var implemented in type.GetInterfaces())
             {
-                if (implemented.IsGenericType && implemented.GetGenericTypeDefinition() == typeof(IReadOnlyList<>))
+                if (!implemented.IsGenericType)
+                {
+                    continue;
+                }
+                var definition = implemented.GetGenericTypeDefinition();
+                if (definition == typeof(IReadOnlyList<>))
                 {
                     if (list is not null)
                     {
-                        return type; // a list of two element types has no one list to serialize as
+                        return type;
                     }
                     list = implemented;
                 }
+                else if (definition == typeof(IEnumerable<>))
+                {
+                    if (sequence is not null)
+                    {
+                        return type;
+                    }
+                    sequence = implemented;
+                }
+                else if (definition == typeof(IGrouping<,>))
+                {
+                    return type;
+                }
             }
-            if (list is not null)
-            {
-                return list;
-            }
+            return list ?? sequence ?? type;
         }
         return type;
+    }
+
+    // Compiler-generated (a collection expression's list, a yield state machine: both live in the user's assembly), or
+    // declared by the core library or by LINQ (their iterators). A non-visible type of the application's own is its
+    // own declaration: a list with a constructor is served as itself, and a sequence with members keeps them under
+    // the contractless tier.
+    static bool IsNobodysDeclaration(Type type)
+    {
+        if (type.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false))
+        {
+            return true;
+        }
+        var assembly = type.Assembly;
+        return assembly == typeof(object).Assembly || assembly == typeof(Enumerable).Assembly;
     }
 }
