@@ -407,6 +407,13 @@ public sealed partial class ReflectionObjectFormatter<TWriteBuffer, TReadBuffer,
     {
         var keyAsPropertyName = ReadBoolProperty(objectAttribute, "KeyAsPropertyName");
         var enumAsString = ReadBoolProperty(objectAttribute, "EnumAsString");
+        if (ReadOmitWritingMembersProperty(objectAttribute) != 0)
+        {
+            // leaving members out of the map is the generated formatter's: this one writes every member, and serving
+            // the type would give its declaration a second wire form (the generator reports the combinations that
+            // end up here, MsgPack025)
+            throw new MessagePackSerializationException($"Type '{typeof(T).FullName}' sets MessagePackObjectAttribute.OmitWritingMembers, which requires the source-generated formatter; the reflection tier writes every member. Make the type one the source generator serves, or remove OmitWritingMembers.");
+        }
         var namingPolicy = ReadKeyNamingPolicyProperty(objectAttribute);
         if (keyAsPropertyName)
         {
@@ -1034,6 +1041,15 @@ public sealed partial class ReflectionObjectFormatter<TWriteBuffer, TReadBuffer,
     {
         var value = attribute?.GetType().GetProperty("KeyNamingPolicy")?.GetValue(attribute);
         return value is null ? KeyNamingPolicy.None : (KeyNamingPolicy)Convert.ToInt32(value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicProperties, typeof(MessagePackObjectAttribute))]
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "attribute property reads are gated behind ReflectionFormatterFactory's RequiresUnreferencedCode annotation; the DynamicDependency keeps the getters of this library's attribute, which applying the attribute does not")]
+    static int ReadOmitWritingMembersProperty(object attribute)
+    {
+        // duck-typed like the other reads: a v3 attribute has no such property and reads as Never
+        var value = attribute.GetType().GetProperty("OmitWritingMembers")?.GetValue(attribute);
+        return value is null ? 0 : Convert.ToInt32(value, System.Globalization.CultureInfo.InvariantCulture);
     }
 
     [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "attribute property reads are gated behind ReflectionFormatterFactory's RequiresUnreferencedCode annotation; the read goes through ReadKeyArguments, which keeps KeyAttribute's getters")]

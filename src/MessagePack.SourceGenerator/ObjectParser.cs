@@ -47,7 +47,17 @@ static class ObjectParser
         var objectAttribute = context.Attributes[0];
         if (!ReadNamedBool(objectAttribute, "SuppressSourceGeneration"))
         {
-            return Parse(context, suppressed: false);
+            var result = Parse(context, suppressed: false);
+            if (result.Model is null && ReadOmitWritingMembers(objectAttribute) != OmitNever
+                && result.Diagnostics.Any(static d => d.Descriptor == Diagnostics.UnsupportedType)
+                && !result.Diagnostics.Any(static d => d.Descriptor.DefaultSeverity == DiagnosticSeverity.Error))
+            {
+                // skipped with a warning and left to the reflection tier, which refuses a type with this option at run
+                // time: said here, where it can still be fixed
+                var skippedType = (INamedTypeSymbol)context.TargetSymbol;
+                return new ParseResult(null, new EquatableArray<DiagnosticInfo>([.. result.Diagnostics, new DiagnosticInfo(Diagnostics.InvalidObjectAttribute, $"'{skippedType.ToDisplayString()}': OmitWritingMembers requires the source-generated formatter, and none is generated for this type (see the MsgPack005 warning); the reflection tier writes every member and refuses the type. Change the type so that it is generated, or remove OmitWritingMembers.", LocationInfo.From(skippedType))]));
+            }
+            return result;
         }
 
         if (ReadNamedBool(objectAttribute, "AllowCircularReferences"))
@@ -64,7 +74,13 @@ static class ObjectParser
         // is about what generated code can express or reach, which is not this type's concern (often it is the reason
         // the flag is set).
         var validation = Parse(context, suppressed: true);
-        return new ParseResult(null, new EquatableArray<DiagnosticInfo>([.. validation.Diagnostics.Where(static d => IsSharedWithReflectionTier(d.Descriptor))]));
+        var kept = validation.Diagnostics.Where(static d => IsSharedWithReflectionTier(d.Descriptor)).ToList();
+        if (ReadOmitWritingMembers(objectAttribute) != OmitNever)
+        {
+            var suppressedType = (INamedTypeSymbol)context.TargetSymbol;
+            kept.Add(new DiagnosticInfo(Diagnostics.InvalidObjectAttribute, $"'{suppressedType.ToDisplayString()}': OmitWritingMembers requires the source-generated formatter and cannot combine with SuppressSourceGeneration; the reflection tier writes every member and refuses the type.", LocationInfo.From(suppressedType)));
+        }
+        return new ParseResult(null, new EquatableArray<DiagnosticInfo>([.. kept]));
     }
 
     // The declaration mistakes ReflectionObjectFormatter refuses with an exception of the same wording (BuildAttributedTable,
@@ -91,6 +107,7 @@ static class ObjectParser
         var objectAttribute = context.Attributes[0];
 
         var AllowCircularReferences = ReadNamedBool(objectAttribute, "AllowCircularReferences");
+        var omitPolicy = ReadOmitWritingMembers(objectAttribute);
 
         if (HasTypeLevelFormatterAttribute(type))
         {
@@ -657,6 +674,14 @@ static class ObjectParser
             }
         }
 
+        if (omitPolicy != OmitNever && !suppressed && !hasStringKey)
+        {
+            // an array has a position for every member: there is nothing to leave out, and an option that is silently
+            // ignored would still read as "the nulls are not sent" in the declaration
+            diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidObjectAttribute, $"'{typeName}': OmitWritingMembers applies to a type written as a map; this type is written as an array, which has a position for every member. Use [MessagePackObject(true)], a KeyNamingPolicy or string keys, or remove OmitWritingMembers.", typeLocation));
+            valid = false;
+        }
+
         if (hasIntKey && hasStringKey)
         {
             diagnostics.Add(new DiagnosticInfo(Diagnostics.MixedKeys, $"'{typeName}' mixes int keys and string keys; a type serializes as either an array (int keys) or a map (string keys), not both.", typeLocation));
@@ -878,7 +903,8 @@ static class ObjectParser
                 UniqueId: entry.ShadowedBaseType is null ? null : entry.Name + "_" + Sanitize(entry.ShadowedBaseType),
                 LegacyKeyPrefix: legacyKeyByKey.TryGetValue(entry.StringKey, out var legacyKey) ? legacyKey.Prefix : null,
                 LegacyKeySuffix: legacyKeyByKey.TryGetValue(entry.StringKey, out legacyKey) ? legacyKey.Suffix : null,
-                FrameBytes: FrameBytes(entry.Type)));
+                FrameBytes: FrameBytes(entry.Type),
+                OmitCondition: OmitConditionOf(omitPolicy, entry.Type, required: entry.RequiredModifier || requiredByConstructor, nullRejected: entry.NullRejectedOnGet)));
         }
 
         if (suppressed)
@@ -2603,6 +2629,51 @@ static class ObjectParser
             }
         }
         return false; // declared elsewhere: nothing to inspect
+    }
+
+    // MessagePackObjectAttribute.OmitWritingMembers (OmitWritingMembersPolicy): Never, Null, DefaultValue
+    const int OmitNever = 0;
+    const int OmitNull = 1;
+    const int OmitDefaultValue = 2;
+
+    static int ReadOmitWritingMembers(AttributeData objectAttribute)
+    {
+        foreach (var argument in objectAttribute.NamedArguments)
+        {
+            if (argument.Key == "OmitWritingMembers" && argument.Value.Value is int policy)
+            {
+                return policy;
+            }
+        }
+        return OmitNever;
+    }
+
+    // The test under which a member is written, or null for one that always is. Never left out: a member the reader
+    // cannot do without (required, or bound to a constructor parameter that has no default), and a member declared
+    // non-nullable, where a null is not a value to drop but one the nullable validation refuses.
+    // A reference or a Nullable<T> is left out when it is null, under both policies (null is its default). Any other
+    // value type is left out only under DefaultValue, when it equals default(T). A member typed by a type parameter
+    // can be either, so it is tested for null under Null (never true for a value type) and against default under
+    // DefaultValue.
+    static string? OmitConditionOf(int policy, ITypeSymbol type, bool required, bool nullRejected)
+    {
+        if (policy is not (OmitNull or OmitDefaultValue) || required)
+        {
+            return null;
+        }
+        if (type.TypeKind == TypeKind.TypeParameter)
+        {
+            return policy == OmitNull
+                ? "{0} is not null"
+                : $"!global::System.Collections.Generic.EqualityComparer<{type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>.Default.Equals({{0}}, default!)";
+        }
+        if (CanHoldNull(type))
+        {
+            return nullRejected ? null : "{0} is not null";
+        }
+        return policy == OmitDefaultValue
+            ? $"!global::System.Collections.Generic.EqualityComparer<{type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>.Default.Equals({{0}}, default)"
+            : null;
     }
 
     // [Key] or an attribute derived from it (not sealed; the reflection tier reads IntKey / StringKey off any instance)

@@ -727,7 +727,27 @@ static class ObjectEmitter
         else
         {
             var count = model.Members.Length;
-            if (model.UnknownMembersName is null)
+            var omittable = model.Members.AsArray().Where(static m => m.OmitCondition is not null).ToArray();
+            if (omittable.Length > 0)
+            {
+                // OmitWritingMembers: the entry count is what this value has to write. Each member that can be left out
+                // is read once into a local, so that the count in the header and the entries below are decided by
+                // the same value (a getter is free to answer differently the second time).
+                foreach (var member in omittable)
+                {
+                    writer.Line($"var om_{member.Id} = {(member.IsDynamic ? $"(object?){MemberAccess(member, "value")}" : MemberAccess(member, "value"))};");
+                }
+                var always = count - omittable.Length;
+                writer.Line(model.UnknownMembersName is null
+                    ? $"var mapCount = {always};"
+                    : $"var mapCount = unknownMembers is null ? {always} : {always} + unknownMembers.Count;");
+                foreach (var member in omittable)
+                {
+                    writer.Line($"if ({string.Format(member.OmitCondition!, $"om_{member.Id}")}) {{ mapCount++; }}");
+                }
+                Direct($"{p}MaxMapHeaderLength", $"{p}UnsafeWriteMapHeader({{DEST}}, mapCount)");
+            }
+            else if (model.UnknownMembersName is null)
             {
                 Direct(
                     count <= 15 ? "1" : $"{p}MaxMapHeaderLength",
@@ -746,6 +766,22 @@ static class ObjectEmitter
                 // no allocation). Both the blob and its size are constants,
                 // so the reservation can never diverge from the write.
                 var keyBlob = EncodeStringKeyBlob(member.StringKey);
+                if (member.OmitCondition is { } writeCondition)
+                {
+                    // the entry, key and value, only when the member has something to write; it starts and ends its
+                    // own reservation run, since the entries around it do not know whether it is there
+                    Flush();
+                    using (writer.Block($"if ({string.Format(writeCondition, $"om_{member.Id}")})"))
+                    {
+                        Direct(
+                            keyBlob.Length.ToString(),
+                            $"{p}UnsafeWriteRaw({{DEST}}, new byte[] {{ {string.Join(", ", keyBlob.Select(static b => $"0x{b:x2}"))} }})",
+                            $"\"{Escape(member.StringKey)}\"");
+                        EmitValueWrite(writer, member, (size, call) => Direct(size, call), Flush, $"om_{member.Id}");
+                        Flush();
+                    }
+                    continue;
+                }
                 Direct(
                     keyBlob.Length.ToString(),
                     $"{p}UnsafeWriteRaw({{DEST}}, new byte[] {{ {string.Join(", ", keyBlob.Select(static b => $"0x{b:x2}"))} }})",
@@ -776,12 +812,13 @@ static class ObjectEmitter
 
     static string Identifier(string name) => ObjectParser.Identifier(name);
 
-    static void EmitValueWrite(CodeWriter writer, MemberModel member, Action<string, string> direct, Action flush)
+    // local: the value already read into a local (OmitWritingMembers), instead of reading the member here
+    static void EmitValueWrite(CodeWriter writer, MemberModel member, Action<string, string> direct, Action flush, string? local = null)
     {
         if (member.Direct == DirectKind.None)
         {
             flush();
-            var valueAccess = member.IsDynamic ? $"(object?){MemberAccess(member, "value")}" : MemberAccess(member, "value");
+            var valueAccess = local ?? (member.IsDynamic ? $"(object?){MemberAccess(member, "value")}" : MemberAccess(member, "value"));
             if (NeedsNullCheckOnSerialize(member))
             {
                 // the getter is read once into a local the check and the write share
@@ -797,7 +834,7 @@ static class ObjectEmitter
             return;
         }
 
-        EmitDirectWrite(member, direct);
+        EmitDirectWrite(member, direct, local);
     }
 
     // a member that goes through its formatter field (or, for string, the stock formatter's inlined write)
@@ -819,9 +856,9 @@ static class ObjectEmitter
     }
 
     // a direct-writable primitive joins the fused reservation run
-    static void EmitDirectWrite(MemberModel member, Action<string, string> direct)
+    static void EmitDirectWrite(MemberModel member, Action<string, string> direct, string? local = null)
     {
-        var access = MemberAccess(member, "value");
+        var access = local ?? MemberAccess(member, "value");
         var p = N.Primitives;
         var (writeCall, size) = member.Direct switch
         {
