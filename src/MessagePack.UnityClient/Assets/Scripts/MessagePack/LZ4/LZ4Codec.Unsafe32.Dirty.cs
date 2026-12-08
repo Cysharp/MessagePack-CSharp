@@ -773,17 +773,16 @@ _last_literals:
                                 goto _output_error; // Error : last 5 bytes must be literals
                             }
 
+                            // The match can already be within COPYLENGTH bytes of the end of the output here,
+                            // so the bound is tested before each 8-byte copy, as the 64-bit decoder does.
+                            while (dst_p < dst_COPYLENGTH)
                             {
-                                do
-                                {
-                                    *(uint*)dst_p = *(uint*)xxx_ref;
-                                    dst_p += 4;
-                                    xxx_ref += 4;
-                                    *(uint*)dst_p = *(uint*)xxx_ref;
-                                    dst_p += 4;
-                                    xxx_ref += 4;
-                                }
-                                while (dst_p < dst_COPYLENGTH);
+                                *(uint*)dst_p = *(uint*)xxx_ref;
+                                dst_p += 4;
+                                xxx_ref += 4;
+                                *(uint*)dst_p = *(uint*)xxx_ref;
+                                dst_p += 4;
+                                xxx_ref += 4;
                             }
 
                             while (dst_p < dst_cpy)
