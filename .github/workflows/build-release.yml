@@ -46,7 +46,7 @@ jobs:
         with:
           ref: ${{ needs.update-packagejson.outputs.sha }}
           fetch-depth: 0
-      - uses: ./.github/actions/setup-dotnet
+      - uses: Cysharp/Actions/.github/actions/setup-dotnet@main
       # pack nuget. The release builds the solution filter (src, tests, tools), not the sandbox projects
       - run: dotnet build MessagePack.Release.slnf -c Release -p:Version="${VERSION}"
       - run: dotnet test MessagePack.Release.slnf -c Release --no-build
@@ -72,7 +72,7 @@ jobs:
       - uses: Cysharp/Actions/.github/actions/checkout@main
         with:
           ref: ${{ needs.update-packagejson.outputs.sha }}
-      - uses: ./.github/actions/setup-dotnet
+      - uses: Cysharp/Actions/.github/actions/setup-dotnet@main
       - run: dotnet test tests/MessagePack.Tests.NetFx/MessagePack.Tests.NetFx.csproj -c Release
 
   # Native AOT publish with IL warnings as errors, and the AOT-compiled tests, from the same commit (see dotnet.yml)
@@ -86,7 +86,7 @@ jobs:
       - uses: Cysharp/Actions/.github/actions/checkout@main
         with:
           ref: ${{ needs.update-packagejson.outputs.sha }}
-      - uses: ./.github/actions/setup-dotnet
+      - uses: Cysharp/Actions/.github/actions/setup-dotnet@main
       - run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
       - run: dotnet publish tests/MessagePack.AotCompatibilityTest/MessagePack.AotCompatibilityTest.csproj -c Release -r linux-x64 -p:IlcTreatWarningsAsErrors=true
       # The plain build first: xunit's MTP props force UseAppHost=true, but under a PublishAot publish the SDK neither
@@ -108,7 +108,7 @@ jobs:
       - uses: Cysharp/Actions/.github/actions/checkout@main
         with:
           ref: ${{ needs.update-packagejson.outputs.sha }}
-      - uses: ./.github/actions/setup-dotnet
+      - uses: Cysharp/Actions/.github/actions/setup-dotnet@main
       - run: dotnet publish tests/MessagePack.Tests.Trimmed/MessagePack.Tests.Trimmed.csproj -c Release -r linux-x64
       - run: ./tests/MessagePack.Tests.Trimmed/bin/Release/net10.0/linux-x64/publish/MessagePack.Tests.Trimmed
 

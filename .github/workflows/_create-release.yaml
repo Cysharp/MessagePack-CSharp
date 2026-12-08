@@ -66,7 +66,7 @@ jobs:
       - uses: Cysharp/Actions/.github/actions/checkout@main
         with:
           ref: ${{ inputs.commit-id }}
-      - uses: ./.github/actions/setup-dotnet
+      - uses: Cysharp/Actions/.github/actions/setup-dotnet@main
 
       # Download(All) Artifacts to $GITHUB_WORKSPACE
       - name: download artifacts
