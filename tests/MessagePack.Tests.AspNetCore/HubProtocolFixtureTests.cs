@@ -172,6 +172,30 @@ public class HubProtocolFixtureTests
         Assert.Equal([3, 2], Assert.IsType<List<int>>(invocation.Arguments[0]));
     }
 
+    internal enum Rating
+    {
+        None = 0,
+        Five = 5,
+    }
+
+    [Fact]
+    public void CollectionsOverAnInternalType_KeepTheirWireFormAndBindToTheirParameterTypes()
+    {
+        // Rate(Dictionary<string, Rating>, List<Rating>) with an internal enum: the argument types are not visible, and
+        // 4.1.0 took them for iterators. It sent the dictionary as an array of pairs, failed to bind the map a 4.0.0
+        // peer sent, and between two 4.1.0 peers handed the hub method arrays. These are the bytes 4.0.0 writes.
+        var from400 = Convert.FromHexString("1D960180C0A4526174659281A573636F7265A44669766591A44669766590");
+        var message = new InvocationMessage("Rate", [new Dictionary<string, Rating> { ["score"] = Rating.Five }, new List<Rating> { Rating.Five }]);
+        Assert.False(message.Arguments[0]!.GetType().IsVisible);
+        Assert.Equal(from400, Protocol.GetMessageBytes(message).ToArray());
+
+        var input = new ReadOnlySequence<byte>(from400);
+        Assert.True(Protocol.TryParseMessage(ref input, new FixtureBinder(message), out var parsed));
+        var invocation = Assert.IsType<InvocationMessage>(parsed);
+        Assert.Equal(Rating.Five, Assert.IsType<Dictionary<string, Rating>>(invocation.Arguments[0])["score"]);
+        Assert.Equal([Rating.Five], Assert.IsType<List<Rating>>(invocation.Arguments[1]));
+    }
+
     [Fact]
     public void DefaultOptions_ContractlessAndEnumNames()
     {

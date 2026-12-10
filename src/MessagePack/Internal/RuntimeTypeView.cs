@@ -85,12 +85,19 @@ static class RuntimeTypeView
     // Compiler-generated (a collection expression's list, a yield state machine: both live in the user's assembly), or
     // declared by the core library or by LINQ (their iterators). A non-visible type of the application's own is its
     // own declaration: a list with a constructor is served as itself, and a sequence with members keeps them under
-    // the contractless tier.
+    // the contractless tier. A public type closed over a non-public argument (Dictionary<string, InternalEnum>,
+    // List<InternalDto>) is not visible either, but it is a type the application named and asks back by that name:
+    // it is served as itself (4.1.0 took it for an iterator, wrote the dictionary as an array of pairs and handed
+    // Deserialize(typeof(List<InternalDto>), ...) an array).
     static bool IsNobodysDeclaration(Type type)
     {
         if (type.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false))
         {
             return true;
+        }
+        if ((type.IsGenericType ? type.GetGenericTypeDefinition() : type).IsVisible)
+        {
+            return false;
         }
         var assembly = type.Assembly;
         return assembly == typeof(object).Assembly || assembly == typeof(Enumerable).Assembly;
