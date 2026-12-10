@@ -102,7 +102,7 @@ public class GenericAllowPrivateTests
             {
                 TKey? key;
                 TValue value;
-                readonly List<TValue> history = new List<TValue>();
+                List<TValue> history = new List<TValue>(); // (readonly: see AKeyedReadonlyFieldWithoutAConstructorParameter)
 
                 public Pair() { }
                 public Pair(TKey key, TValue value) { this.key = key; this.value = value; history.Add(value); }
@@ -190,6 +190,66 @@ public class GenericAllowPrivateTests
             }
             """);
         Assert.Equal(["[7]", "7", "InvalidOperationException", "[8]", "8"], lines); // the resolver's formatter-not-found
+    }
+
+    [Fact]
+    public void AKeyedReadonlyFieldWithoutAConstructorParameter_StaysWithTheReflectionTier()
+    {
+        // 4.0.0 left every generic AllowPrivate type to the reflection tier, which assigns a readonly field. 4.1.0
+        // generated the formatter, which cannot: it read past the field (MsgPack007 said so, as a warning), the value
+        // stayed at its initializer, and writing the object again stored the initializer. The input is fixed and
+        // differs from the initializer on purpose: a round trip of what this side wrote would not notice.
+        const string Types = """
+            [MessagePackObject(AllowPrivate = true)]
+            public partial class Holder<T>
+            {
+                [Key(0)] private readonly int value = 3;
+
+                public int Get() => value;
+            }
+
+            // the same field bound to a constructor parameter is within what generated code does
+            [MessagePackObject(AllowPrivate = true)]
+            public partial class Bound<T>
+            {
+                [Key(0)] private readonly int value = 3;
+
+                public Bound(int value) { this.value = value; }
+
+                public int Get() => value;
+            }
+
+            [MessagePackObject]
+            public class Outer
+            {
+                [Key(0)] public Holder<string>? Holder { get; set; }
+            }
+
+            public static class Probe
+            {
+                public static string Run()
+                {
+                    var input = new byte[] { 0x91, 0x2A };
+                    var holder = MessagePackSerializer.Deserialize<Holder<string>>(input);
+                    var outer = MessagePackSerializer.Deserialize<Outer>(new byte[] { 0x91, 0x91, 0x2A });
+                    var bound = MessagePackSerializer.Deserialize<Bound<string>>(input, Chains.Generated);
+                    return string.Join("\n",
+                        holder.Get(),
+                        Convert.ToHexString(MessagePackSerializer.Serialize(holder)),
+                        outer.Holder!.Get(),
+                        Convert.ToHexString(MessagePackSerializer.Serialize(outer)),
+                        Chains.Try(() => Chains.Json(holder, Chains.Aot)),
+                        bound.Get(),
+                        Convert.ToHexString(MessagePackSerializer.Serialize(bound, Chains.Generated)));
+                }
+            }
+            """;
+
+        var skipped = Assert.Single(RunGenerator(Header + Types).Diagnostics);
+        Assert.Equal("MsgPack005", skipped.Id);
+        Assert.Equal(DiagnosticSeverity.Warning, skipped.Severity);
+        Assert.Contains("'Holder<T>' is skipped: 'value' is a keyed readonly field", skipped.GetMessage());
+        Assert.Equal(["42", "912A", "42", "91912A", "InvalidOperationException", "42", "912A"], Run(Types));
     }
 
     static string[] Run(string types)

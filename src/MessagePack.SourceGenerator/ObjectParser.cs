@@ -838,6 +838,14 @@ static class ObjectParser
             }
             anyRequiredModifier |= entry.RequiredModifier;
             // (the reflection tier writes a readonly field under AllowPrivate, which generated code cannot: Writable)
+            if (!suppressed && allowPrivate && type.IsGenericType && entry.Setter == SetterKind.None && entry.Writable && parameterIndexByEntry[i] < 0)
+            {
+                // 4.0.0 left every generic AllowPrivate type to the reflection tier, so such a field came back from
+                // the payload. 4.1.0 generated the formatter, which reads past it: the value stayed at its initializer
+                // and was written back as that. The type stays with the reflection tier, as in 4.0.0.
+                diagnostics.Add(new DiagnosticInfo(Diagnostics.UnsupportedType, $"'{typeName}' is skipped: '{entry.Name}' is a keyed readonly field without a matching constructor parameter, which generated code cannot assign (served by the reflection tier of the Default chain, which does; DefaultAot has none). To have the formatter generated, add a constructor parameter for the field or drop readonly.", typeLocation));
+                return Invalid(diagnostics);
+            }
             if ((suppressed ? !entry.Writable : entry.Setter == SetterKind.None) && parameterIndexByEntry[i] < 0)
             {
                 diagnostics.Add(new DiagnosticInfo(Diagnostics.MemberNotSettable, $"'{typeName}.{entry.Name}' has a key but no setter and no matching constructor parameter: it serializes, but its payload is skipped on deserialization.", entry.Location));
