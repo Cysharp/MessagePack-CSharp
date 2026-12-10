@@ -39,7 +39,7 @@
     <PackageReference Include="Microsoft.NET.StringTools" Version="17.11.4" />
     <!-- KeyNamingPolicyTests' conversion oracle: JsonNamingPolicy.PascalCase is .NET 11
          surface, so the in-box .NET 10 System.Text.Json is not enough -->
-    <PackageReference Include="System.Text.Json" Version="11.0.0" />
+    <PackageReference Include="System.Text.Json" Version="11.0.1" />
     <!-- pinned to the generator project's Roslyn floor so analyzer tests exercise the
          same API surface that ships -->
     <!-- the probe harness must BIND C# 14 extension members from MessagePack.dll metadata
