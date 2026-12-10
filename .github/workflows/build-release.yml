@@ -7,7 +7,7 @@ on:
         description: "tag: Release version (for example, v4.1.0)."
         required: true
       dry-run:
-        description: "dry-run: Build and test packages without creating a release tag or publishing to NuGet."
+        description: "dry-run: Create and clean up a temporary tag and draft release without publishing to NuGet."
         required: true
         default: false
         type: boolean
@@ -22,12 +22,8 @@ jobs:
       contents: read
     uses: Cysharp/Actions/.github/workflows/validate-release.yaml@main
     with:
-      # Keep the v prefix used by existing MessagePack-CSharp tags.
+      # Keep the v prefix used by existing MessagePack-CSharp tags. this release is for master branch, v2, v3 won't use this release.
       tag: ${{ startsWith(inputs.tag, 'v') && inputs.tag || format('v{0}', inputs.tag) }}
-      allowed-branches: |
-        v2.x
-        v3.x
-        master
 
   # The shared workflow reads OP_SERVICE_ACCOUNT_TOKEN_PUBLIC without declaring a named workflow_call secret.
   # seiton: disable-next-line deny-inherit-secrets
