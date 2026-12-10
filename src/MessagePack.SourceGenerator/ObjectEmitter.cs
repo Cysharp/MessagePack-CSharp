@@ -188,9 +188,10 @@ static class ObjectEmitter
             }
             if (model.PrivateHarvestedBuiltIns.Length > 0)
             {
-                // the innermost declaration is the (non-generic) partial type itself: the one scope that can name its
-                // private nested types, so it carries the factory that constructs their formatters and the module
-                // initializer that registers them (the generated factory in MessagePack.Generated cannot)
+                // the innermost declaration is the partial type itself: the one scope that can name its private nested
+                // types, so it carries the factory that constructs their formatters and what registers them (the
+                // generated factory in MessagePack.Generated cannot): a module initializer, or for a generic type,
+                // which cannot hold one, the static constructor of the formatter below
                 writer.Line("sealed class MessagePackPrivateTypesFactory : global::MessagePack.MessagePackFormatterFactory");
                 using (writer.OpenScope())
                 {
@@ -215,16 +216,19 @@ static class ObjectEmitter
                     BufferPairs.AppendCreateFormatterDispatch(writer);
                 }
                 writer.Line();
-                writer.Line("[global::System.Runtime.CompilerServices.ModuleInitializer]");
-                writer.Line("internal static void MessagePackRegisterPrivateTypes()");
-                using (writer.OpenScope())
+                if (!model.PrivateTypesRegisteredByFormatter)
                 {
-                    foreach (var harvested in model.PrivateHarvestedBuiltIns)
+                    writer.Line("[global::System.Runtime.CompilerServices.ModuleInitializer]");
+                    writer.Line("internal static void MessagePackRegisterPrivateTypes()");
+                    using (writer.OpenScope())
                     {
-                        writer.Line($"global::MessagePack.SourceGeneratedFormatterFactory.Instance.RegisterHarvested<{harvested.ClosedTypeName}>(MessagePackPrivateTypesFactory.Instance);");
+                        foreach (var harvested in model.PrivateHarvestedBuiltIns)
+                        {
+                            writer.Line($"global::MessagePack.SourceGeneratedFormatterFactory.Instance.RegisterHarvested<{harvested.ClosedTypeName}>(MessagePackPrivateTypesFactory.Instance);");
+                        }
                     }
+                    writer.Line();
                 }
-                writer.Line();
             }
         }
         else
@@ -243,6 +247,19 @@ static class ObjectEmitter
         writer.Unindent();
         using (writer.OpenScope())
         {
+            if (model.PrivateTypesRegisteredByFormatter && model.PrivateHarvestedBuiltIns.Length > 0)
+            {
+                // runs once per closed type, before this formatter resolves a member
+                writer.Line($"static {model.FormatterName}()");
+                using (writer.OpenScope())
+                {
+                    foreach (var harvested in model.PrivateHarvestedBuiltIns)
+                    {
+                        writer.Line($"global::MessagePack.SourceGeneratedFormatterFactory.Instance.RegisterHarvested<{harvested.ClosedTypeName}>(MessagePackPrivateTypesFactory.Instance);");
+                    }
+                }
+                writer.Line();
+            }
             foreach (var member in model.Members)
             {
                 if (member.Direct == DirectKind.None)

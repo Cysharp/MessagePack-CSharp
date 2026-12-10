@@ -308,7 +308,61 @@ public class SuppressedTypeValidationTests
             """,
             "1",
         ],
+        [
+            // 4.1.0 reported MsgPack009 here: the generator's rule (which generated types follow) does not bind a
+            // member to a parameter of its type made nullable; Type.IsAssignableFrom, the reflection tier's, does
+            "a constructor parameter that is the member's type made nullable", "MsgPack009",
+            """
+            [MessagePackObject(SuppressSourceGeneration = true)]
+            public class T
+            {
+                [SerializationConstructor]
+                public T(int? count) { Count = count ?? -1; }
+                [Key(0)] public int Count { get; }
+                public static T Sample() => new T(7);
+                public string Describe() => Count.ToString();
+            }
+            """,
+            "7",
+        ],
+        [
+            // 4.1.0 reported MsgPack021 here: it compared the keys of the override chain before asking whether the
+            // nearest declaration opts the member out, which is what the reflection tier asks first
+            "an override the nearest declaration ignores, keyed differently farther up", "",
+            IgnoredOverrideOfARekeyedChain,
+            "0,7",
+        ],
     ];
+
+    const string IgnoredOverrideOfARekeyedChain = """
+        public class Root
+        {
+            [Key(0)] public virtual int P { get; set; }
+        }
+
+        public class Middle : Root
+        {
+            [Key(1)] public override int P { get; set; }
+        }
+
+        [MessagePackObject(SuppressSourceGeneration = true)]
+        public class T : Middle
+        {
+            [IgnoreMember] public override int P { get; set; }
+            [Key(0)] public int Q { get; set; }
+            public static T Sample() => new T { P = 1, Q = 7 };
+            public string Describe() => P + "," + Q;
+        }
+        """;
+
+    [Fact]
+    public void AnIgnoredOverrideOfARekeyedChain_IsServedByGeneratedCodeToo()
+    {
+        // the member is out, so there is no key for the chain to disagree about: the same answer without the flag
+        var source = WithoutTheFlag(Header + IgnoredOverrideOfARekeyedChain + RoundTrip);
+        Assert.Empty(RunGenerator(source).Diagnostics);
+        Assert.Equal("round-trips: 0,7", Run(source));
+    }
 
     [Theory]
     [MemberData(nameof(ShapesTheReflectionTierServes))]

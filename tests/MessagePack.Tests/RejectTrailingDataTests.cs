@@ -224,6 +224,58 @@ public partial class RejectTrailingDataTests
         Assert.True(reader.End);
     }
 
+    [Theory]
+    [MemberData(nameof(Processors))]
+    public async Task UnderAProcessor_TheStreamAndPipeEntries_AreUnaffectedToo(string processor, MessagePackSerializerOptions lenient)
+    {
+        // 4.1.0: the PipeReader entries (and the async Stream entries built on them) passed the message they had
+        // located through the whole-input entry, so the option reached inside the envelope there and nowhere else:
+        // the same data was a value through the sync Stream entry and an exception through the async ones.
+        var strict = lenient with { RejectTrailingData = true };
+        var text = new string('a', 4000);
+        byte[] twoValuesInside = V4.Serialize(default(TwoValues), lenient);
+        byte[] oneMessage = V4.Serialize(text, lenient);
+        byte[] twoMessages = [.. oneMessage, .. oneMessage];
+
+        static PipeReader Pipe(byte[] bytes) => PipeReader.Create(new ReadOnlySequence<byte>(bytes));
+
+        // a second value inside the envelope: every streaming entry reads the first, as without the option
+        Assert.True(text == V4.Deserialize<string>(new MemoryStream(twoValuesInside), strict), $"{processor}: Stream");
+        Assert.True(text == (string?)V4.Deserialize(typeof(string), new MemoryStream(twoValuesInside), strict), $"{processor}: Stream by Type");
+        Assert.True(text == await V4.DeserializeAsync<string>(new MemoryStream(twoValuesInside), strict), $"{processor}: async Stream");
+        Assert.True(text == (string?)await V4.DeserializeAsync(typeof(string), new MemoryStream(twoValuesInside), strict), $"{processor}: async Stream by Type");
+        Assert.True(text == await V4.DeserializeAsync<string>(Pipe(twoValuesInside), strict), $"{processor}: PipeReader");
+        Assert.True(text == (string?)await V4.DeserializeAsync(typeof(string), Pipe(twoValuesInside), strict), $"{processor}: PipeReader by Type");
+        var messages = new List<string>();
+        await foreach (var value in V4.DeserializeMessagesAsync<string>(Pipe(twoValuesInside), strict))
+        {
+            messages.Add(value);
+        }
+        Assert.True(messages.Count == 1 && messages[0] == text, $"{processor}: DeserializeMessagesAsync over a PipeReader");
+        messages.Clear();
+        await foreach (var value in V4.DeserializeMessagesAsync<string>(new MemoryStream(twoValuesInside), strict))
+        {
+            messages.Add(value);
+        }
+        Assert.True(messages.Count == 1 && messages[0] == text, $"{processor}: DeserializeMessagesAsync over a Stream");
+
+        // the entries that are given the whole input still refuse it
+        Assert.Throws<MessagePackSerializationException>(() => V4.Deserialize<string>(twoValuesInside, strict));
+        Assert.Throws<MessagePackSerializationException>(() => V4.Deserialize<string>(new ReadOnlySequence<byte>(twoValuesInside), strict));
+
+        // messages back to back: one buffer is two messages (refused), a pipe is read message by message
+        Assert.Throws<MessagePackSerializationException>(() => V4.Deserialize<string>(twoMessages, strict));
+        var pipe = Pipe(twoMessages);
+        Assert.True(text == await V4.DeserializeAsync<string>(pipe, strict), $"{processor}: first of two");
+        Assert.True(text == await V4.DeserializeAsync<string>(pipe, strict), $"{processor}: second of two");
+        messages.Clear();
+        await foreach (var value in V4.DeserializeMessagesAsync<string>(Pipe(twoMessages), strict))
+        {
+            messages.Add(value);
+        }
+        Assert.True(messages.Count == 2 && messages[1] == text, $"{processor}: two messages enumerated");
+    }
+
     // an envelope this library knows nothing about: the message as the payload of one bin token. A processor whose
     // envelope is a MessagePack value needs no code of its own for the check
     sealed class BinEnvelopeProcessor : MessagePackMessageProcessor

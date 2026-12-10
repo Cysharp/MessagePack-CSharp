@@ -380,6 +380,68 @@ public class OmitWritingMembersTests
     }
 
     [Fact]
+    public void MembersTypedByATypeParameter_FollowItsConstraint()
+    {
+        // 4.1.0 emitted a null test for every member typed by a type parameter, which does not compile when the
+        // parameter is constrained to struct (CS0037): the consumer's build failed in generated code. Such a member
+        // is never null and is always written; T? of it is Nullable<T> and is left out when null.
+        var lines = Run("""
+            [MessagePackObject(true, OmitWritingMembers = OmitWritingMembersPolicy.Null)]
+            public class Box<T> where T : struct
+            {
+                public T Value { get; set; }
+                public T? Maybe { get; set; }
+            }
+
+            [MessagePackObject(true, OmitWritingMembers = OmitWritingMembersPolicy.Null)]
+            public class Unmanaged<T> where T : unmanaged
+            {
+                public T Value { get; set; }
+            }
+
+            [MessagePackObject(true, OmitWritingMembers = OmitWritingMembersPolicy.Null)]
+            public class Open<T>
+            {
+                public T? Value { get; set; }
+            }
+
+            [MessagePackObject(true, OmitWritingMembers = OmitWritingMembersPolicy.DefaultValue)]
+            public class Defaults<T> where T : struct
+            {
+                public T Value { get; set; }
+                public T? Maybe { get; set; }
+            }
+
+            public static class Probe
+            {
+                public static string Run() => string.Join("\n",
+                    Json.Of(new Box<int> { Value = 0, Maybe = null }),
+                    Json.Of(new Box<int> { Value = 0, Maybe = 0 }),
+                    Json.Of(MessagePackSerializer.Deserialize<Box<int>>(MessagePackSerializer.Serialize(new Box<int> { Value = 7, Maybe = null }))),
+                    Json.Of(new Unmanaged<long>()),
+                    Json.Of(new Open<string>()),
+                    Json.Of(new Open<string> { Value = "a" }),
+                    Json.Of(new Open<int>()),
+                    Json.Of(new Defaults<int> { Value = 0, Maybe = 0 }),
+                    Json.Of(new Defaults<int> { Value = 1, Maybe = null }));
+            }
+            """);
+        Assert.Equal(
+            [
+                """{"Value":0}""",
+                """{"Value":0,"Maybe":0}""",
+                """{"Value":7}""",
+                """{"Value":0}""",
+                "{}",
+                """{"Value":"a"}""",
+                """{"Value":0}""",
+                """{"Maybe":0}""",
+                """{"Value":1}""",
+            ],
+            lines);
+    }
+
+    [Fact]
     public void TheReflectionTier_RefusesTheType()
     {
         // without the generator the type reaches ReflectionObjectFormatter, which writes every member: serving it

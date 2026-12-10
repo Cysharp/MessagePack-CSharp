@@ -102,7 +102,7 @@ public class GenericAllowPrivateTests
             {
                 TKey? key;
                 TValue value;
-                readonly List<TValue> history = new List<TValue>();
+                List<TValue> history = new List<TValue>(); // (readonly: see AKeyedReadonlyFieldWithoutAConstructorParameter)
 
                 public Pair() { }
                 public Pair(TKey key, TValue value) { this.key = key; this.value = value; history.Add(value); }
@@ -190,6 +190,126 @@ public class GenericAllowPrivateTests
             }
             """);
         Assert.Equal(["[7]", "7", "InvalidOperationException", "[8]", "8"], lines); // the resolver's formatter-not-found
+    }
+
+    [Fact]
+    public void AKeyedReadonlyFieldWithoutAConstructorParameter_StaysWithTheReflectionTier()
+    {
+        // 4.0.0 left every generic AllowPrivate type to the reflection tier, which assigns a readonly field. 4.1.0
+        // generated the formatter, which cannot: it read past the field (MsgPack007 said so, as a warning), the value
+        // stayed at its initializer, and writing the object again stored the initializer. The input is fixed and
+        // differs from the initializer on purpose: a round trip of what this side wrote would not notice.
+        const string Types = """
+            [MessagePackObject(AllowPrivate = true)]
+            public partial class Holder<T>
+            {
+                [Key(0)] private readonly int value = 3;
+
+                public int Get() => value;
+            }
+
+            // the same field bound to a constructor parameter is within what generated code does
+            [MessagePackObject(AllowPrivate = true)]
+            public partial class Bound<T>
+            {
+                [Key(0)] private readonly int value = 3;
+
+                public Bound(int value) { this.value = value; }
+
+                public int Get() => value;
+            }
+
+            [MessagePackObject]
+            public class Outer
+            {
+                [Key(0)] public Holder<string>? Holder { get; set; }
+            }
+
+            public static class Probe
+            {
+                public static string Run()
+                {
+                    var input = new byte[] { 0x91, 0x2A };
+                    var holder = MessagePackSerializer.Deserialize<Holder<string>>(input);
+                    var outer = MessagePackSerializer.Deserialize<Outer>(new byte[] { 0x91, 0x91, 0x2A });
+                    var bound = MessagePackSerializer.Deserialize<Bound<string>>(input, Chains.Generated);
+                    return string.Join("\n",
+                        holder.Get(),
+                        Convert.ToHexString(MessagePackSerializer.Serialize(holder)),
+                        outer.Holder!.Get(),
+                        Convert.ToHexString(MessagePackSerializer.Serialize(outer)),
+                        Chains.Try(() => Chains.Json(holder, Chains.Aot)),
+                        bound.Get(),
+                        Convert.ToHexString(MessagePackSerializer.Serialize(bound, Chains.Generated)));
+                }
+            }
+            """;
+
+        var skipped = Assert.Single(RunGenerator(Header + Types).Diagnostics);
+        Assert.Equal("MsgPack005", skipped.Id);
+        Assert.Equal(DiagnosticSeverity.Warning, skipped.Severity);
+        Assert.Contains("'Holder<T>' is skipped: 'value' is a keyed readonly field", skipped.GetMessage());
+        Assert.Equal(["42", "912A", "42", "91912A", "InvalidOperationException", "42", "912A"], Run(Types));
+    }
+
+    [Fact]
+    public void PrivateNestedTypesOfAGenericType_AreServedWithoutARunTimeTier()
+    {
+        // a private enum of a generic AllowPrivate type, alone and inside Nullable, List and Dictionary: only the type
+        // itself can name them, and for a generic type nothing registered their formatters. The chains with a run-time
+        // tier closed them on demand; DefaultAot had nothing (Native AOT: NotSupportedException at the first Serialize).
+        const string Types = """
+            [MessagePackObject(AllowPrivate = true)]
+            public partial class Settings<T>
+            {
+                private enum Mode { Off, On }
+
+                [Key(0)] private Mode mode = Mode.On;
+                [Key(1)] private Mode? previous;
+                [Key(2)] private List<Mode> history = new List<Mode>();
+                [Key(3)] private Dictionary<string, Mode>? named;
+                [Key(4)] public T? Value { get; set; }
+                [Key(5)] public List<T>? Values { get; set; }
+
+                public void Switch()
+                {
+                    history.Add(mode);
+                    previous = mode;
+                    mode = Mode.Off;
+                    named = new Dictionary<string, Mode> { ["was"] = Mode.On };
+                }
+
+                public string Describe() => mode + "/" + previous + "/" + history.Count + "/" + named?.Count;
+            }
+
+            [MessagePackObject]
+            public class Outer
+            {
+                [Key(0)] public Settings<int>? Ints { get; set; }
+                [Key(1)] public Settings<string>? Strings { get; set; }
+            }
+
+            public static class Probe
+            {
+                public static string Run()
+                {
+                    var ints = new Settings<int> { Value = 4, Values = new List<int> { 1 } };
+                    ints.Switch();
+                    var outer = new Outer { Ints = ints, Strings = new Settings<string> { Value = "s" } };
+                    var bytes = MessagePackSerializer.Serialize(outer, Chains.Aot);
+                    var back = MessagePackSerializer.Deserialize<Outer>(bytes, Chains.Aot);
+                    return MessagePackSerializer.ConvertToJson(bytes) + "\n" + back.Ints!.Describe() + " " + back.Strings!.Describe();
+                }
+            }
+            """;
+
+        Assert.Empty(RunGenerator(Header + Types).Diagnostics);
+        Assert.Equal(
+            [
+                """[[0,1,[1],{"was":1},4,[1]],[1,null,[],null,"s",null]]""",
+                "Off/On/1/1 On//0/",
+            ],
+            Run(Types));
     }
 
     static string[] Run(string types)

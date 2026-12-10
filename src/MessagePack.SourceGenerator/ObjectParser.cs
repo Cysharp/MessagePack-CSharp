@@ -440,8 +440,10 @@ static class ObjectParser
                             stringKey = s;
                         }
                     }
-                    else if (!(argument is int i2 && intKey == i2) && !(argument is string s2 && stringKey == s2))
+                    else if (!ignored && !(argument is int i2 && intKey == i2) && !(argument is string s2 && stringKey == s2))
                     {
+                        // (an ignored member has no key to disagree about: the nearest declaration opted it out,
+                        // which is what the reflection tier looks at first)
                         // a farther declaration of the override chain keys the same storage differently: v3's tiers
                         // disagreed here (mpc kept one slot, the dynamic resolver wrote both),
                         // and a base-typed reader expects the base key, so the shape is refused rather than picked for
@@ -725,7 +727,7 @@ static class ObjectParser
             // (the reflection tier invokes an attributed constructor whatever its accessibility)
             if ((!suppressed && !IsConstructorAccessible(attributedConstructor, allowPrivate, parameterless: attributedConstructor.Parameters.Length == 0))
                 || !HasOnlyValueParameters(attributedConstructor)
-                || !TryMatchConstructor(context.SemanticModel.Compilation, attributedConstructor, entries, parameterIndexByEntry))
+                || !TryMatchConstructor(context.SemanticModel.Compilation, attributedConstructor, entries, parameterIndexByEntry, reflectionTier: suppressed))
             {
                 diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidSerializationConstructor, $"'{typeName}': the [SerializationConstructor] constructor must be accessible, take its parameters by value (no ref/out/in), and every parameter must match a serialized member by [Key] name or member name (case-insensitive) and assignable type.", LocationInfo.From(attributedConstructor) ?? typeLocation));
                 return Invalid(diagnostics);
@@ -744,7 +746,7 @@ static class ObjectParser
                 {
                     parameterIndexByEntry[i] = -1;
                 }
-                if (TryMatchConstructor(context.SemanticModel.Compilation, constructor, entries, parameterIndexByEntry))
+                if (TryMatchConstructor(context.SemanticModel.Compilation, constructor, entries, parameterIndexByEntry, reflectionTier: suppressed))
                 {
                     constructorParameterCount = constructor.Parameters.Length;
                     selectedConstructor = constructor;
@@ -838,6 +840,14 @@ static class ObjectParser
             }
             anyRequiredModifier |= entry.RequiredModifier;
             // (the reflection tier writes a readonly field under AllowPrivate, which generated code cannot: Writable)
+            if (!suppressed && allowPrivate && type.IsGenericType && entry.Setter == SetterKind.None && entry.Writable && parameterIndexByEntry[i] < 0)
+            {
+                // 4.0.0 left every generic AllowPrivate type to the reflection tier, so such a field came back from
+                // the payload. 4.1.0 generated the formatter, which reads past it: the value stayed at its initializer
+                // and was written back as that. The type stays with the reflection tier, as in 4.0.0.
+                diagnostics.Add(new DiagnosticInfo(Diagnostics.UnsupportedType, $"'{typeName}' is skipped: '{entry.Name}' is a keyed readonly field without a matching constructor parameter, which generated code cannot assign (served by the reflection tier of the Default chain, which does; DefaultAot has none). To have the formatter generated, add a constructor parameter for the field or drop readonly.", typeLocation));
+                return Invalid(diagnostics);
+            }
             if ((suppressed ? !entry.Writable : entry.Setter == SetterKind.None) && parameterIndexByEntry[i] < 0)
             {
                 diagnostics.Add(new DiagnosticInfo(Diagnostics.MemberNotSettable, $"'{typeName}.{entry.Name}' has a key but no setter and no matching constructor parameter: it serializes, but its payload is skipped on deserialization.", entry.Location));
@@ -977,13 +987,17 @@ static class ObjectParser
         // accessibility scope; what that run adds is registered by a factory nested in the partial type (see
         // ObjectEmitter), the one place that can spell those types
         var privateHarvestedBuiltIns = new List<HarvestedBuiltInModel>();
-        // (not for a generic type: the factory that registers these lives in the type and registers through a module
-        // initializer, which a generic type cannot hold (CS8816); the chains with a run-time tier still serve them)
-        if (allowPrivate && !type.IsGenericType)
+        // A generic type: a type nested in it (Settings<T>.Mode) mentions T, which the first pass drops, and what the
+        // assembly can name is closed where the type is closed (ClosedSerializedMemberTypes). What is left is what
+        // only this scope can name: the pass keeps the type parameters, and a pass without the scope says what to
+        // take away. 4.1.0 skipped generic types here, so a private enum of one had no formatter in the chain
+        // without a run-time tier (Native AOT: NotSupportedException at the first Serialize).
+        if (allowPrivate)
         {
             var scopedGenerics = new Dictionary<string, HarvestedGenericModel>();
             var scopedBuiltIns = new Dictionary<string, HarvestedBuiltInModel>();
             privateAccessScope = type;
+            harvestKeepsTypeParameters = type.IsGenericType;
             try
             {
                 foreach (var entry in entries)
@@ -997,7 +1011,37 @@ static class ObjectParser
             finally
             {
                 privateAccessScope = null;
+                harvestKeepsTypeParameters = false;
                 DiscardClosureCutoffs(); // the same walk again, already reported
+            }
+            if (type.IsGenericType)
+            {
+                var nameableGenerics = new Dictionary<string, HarvestedGenericModel>();
+                var nameableBuiltIns = new Dictionary<string, HarvestedBuiltInModel>();
+                harvestKeepsTypeParameters = true;
+                try
+                {
+                    foreach (var entry in entries)
+                    {
+                        if (entry.Custom is null)
+                        {
+                            HarvestSerializedType(entry.Type, compilation, nameableGenerics, nameableBuiltIns);
+                        }
+                    }
+                }
+                finally
+                {
+                    harvestKeepsTypeParameters = false;
+                    DiscardClosureCutoffs();
+                }
+                foreach (var nameable in nameableBuiltIns.Keys)
+                {
+                    scopedBuiltIns.Remove(nameable);
+                }
+                foreach (var nameable in nameableGenerics.Keys)
+                {
+                    scopedGenerics.Remove(nameable);
+                }
             }
             foreach (var harvested in scopedBuiltIns)
             {
@@ -1085,6 +1129,7 @@ static class ObjectParser
             UnknownMembersRequired: unknownMembersRequired,
             RequiredDefaultedMembers: new EquatableArray<RequiredDefaultModel>([.. requiredDefaultedMembers]),
             PrivateHarvestedBuiltIns: new EquatableArray<HarvestedBuiltInModel>([.. privateHarvestedBuiltIns.OrderBy(static h => h.ClosedTypeName, StringComparer.Ordinal)]),
+            PrivateTypesRegisteredByFormatter: type.IsGenericType,
             EnumNames: new EquatableArray<EnumNamesModel>([.. enumNamesModels.Values.OrderBy(static m => m.FormatterName, StringComparer.Ordinal)]));
         return new ParseResult(model, new EquatableArray<DiagnosticInfo>([.. diagnostics]));
     }
@@ -1337,7 +1382,7 @@ static class ObjectParser
             // a type-level [MessagePackFormatter] on the enum is served by its declaring compilation's factory
             // (possibly another assembly's); harvesting the integer formatter here would register a competing default
             // for the same type
-            if (!ContainsTypeParameter(named)
+            if (!MentionsTypeParameterOutOfReach(named)
                 && IsAccessibleToGeneratedCode(named, compilation)
                 && !HasAttribute(named, FormatterAttributeName)
                 && EnumVariantFormatter(named) is { } variant)
@@ -1366,7 +1411,7 @@ static class ObjectParser
         }
         // only fully closed, factory-visible instantiations: open members of a generic container flow type parameters,
         // and a private nested type cannot be typeof'ed from the generated factory
-        if (ContainsTypeParameter(named) || !IsAccessibleToGeneratedCode(named, compilation))
+        if (MentionsTypeParameterOutOfReach(named) || !IsAccessibleToGeneratedCode(named, compilation))
         {
             return;
         }
@@ -1599,7 +1644,7 @@ static class ObjectParser
         {
             return; // rank > 4 is unsupported at runtime too (v3-parity)
         }
-        if (ContainsTypeParameter(array) || !IsAccessibleToGeneratedCode(array, compilation))
+        if (MentionsTypeParameterOutOfReach(array) || !IsAccessibleToGeneratedCode(array, compilation))
         {
             return;
         }
@@ -2092,7 +2137,7 @@ static class ObjectParser
     // type-level [MessagePackFormatter], ExpandoObject) stay off the registry
     static void HarvestCollectionCatchAll(INamedTypeSymbol named, Compilation compilation, Dictionary<string, HarvestedGenericModel> userGenerics, Dictionary<string, HarvestedBuiltInModel> builtIns, int closureDepth = 0)
     {
-        if (ContainsTypeParameter(named) || !IsAccessibleToGeneratedCode(named, compilation))
+        if (MentionsTypeParameterOutOfReach(named) || !IsAccessibleToGeneratedCode(named, compilation))
         {
             return;
         }
@@ -2264,6 +2309,13 @@ static class ObjectParser
     // second pass, the partial type whose nested factory registers what only it can name
     [ThreadStatic]
     static INamedTypeSymbol? privateAccessScope;
+
+    // during the second pass of a generic AllowPrivate type: the factory that registers the result is nested in the
+    // generic type, so it can spell a type that mentions the type parameters (Settings<T>.Mode, List<Settings<T>.Mode>)
+    [ThreadStatic]
+    static bool harvestKeepsTypeParameters;
+
+    static bool MentionsTypeParameterOutOfReach(ITypeSymbol type) => !harvestKeepsTypeParameters && ContainsTypeParameter(type);
 
     // [Obsolete("...", error: true)]: the second constructor argument, or the IsError named argument
     static bool IsObsoleteError(ISymbol symbol)
@@ -2705,6 +2757,11 @@ static class ObjectParser
         }
         if (type.TypeKind == TypeKind.TypeParameter)
         {
+            if (policy == OmitNull && type is ITypeParameterSymbol { HasValueTypeConstraint: true } or ITypeParameterSymbol { HasUnmanagedTypeConstraint: true })
+            {
+                // `where T : struct`: never null, so always written, and a null test on it does not compile (CS0037)
+                return null;
+            }
             return policy == OmitNull
                 ? "{0} is not null"
                 : $"!global::System.Collections.Generic.EqualityComparer<{type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>.Default.Equals({{0}}, default!)";
@@ -2955,10 +3012,18 @@ static class ObjectParser
 
     // the runtime tiers (v3 and the reflection formatter) bind a member to a parameter through Type.IsAssignableFrom:
     // identity, reference (derived to base, class to interface) and boxing conversions - never numeric or user-defined
-    // ones, and never T to Nullable<T>
-    static bool IsParameterAssignable(Compilation compilation, ITypeSymbol memberType, ITypeSymbol parameterType)
+    // ones. Type.IsAssignableFrom also takes T for a Nullable<T> parameter, which generated types have never bound
+    // (MsgPack009 since 4.0.0); a type the reflection tier serves (reflectionTier) is checked by that tier's rule
+    static bool IsParameterAssignable(Compilation compilation, ITypeSymbol memberType, ITypeSymbol parameterType, bool reflectionTier)
     {
         if (SymbolEqualityComparer.Default.Equals(memberType, parameterType))
+        {
+            return true;
+        }
+        if (reflectionTier
+            && memberType.IsValueType
+            && parameterType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+            && SymbolEqualityComparer.Default.Equals(nullable.TypeArguments[0], memberType))
         {
             return true;
         }
@@ -3006,15 +3071,16 @@ static class ObjectParser
         Compilation compilation,
         IMethodSymbol constructor,
         List<(string Name, ITypeSymbol Type, SetterKind Setter, int IntKey, string StringKey, bool RequiredModifier, LocationInfo? Location, CustomFormatterModel? Custom, string? ShadowedBaseType, bool ExplicitKey, bool Writable, bool NullRejectedOnSet, bool NullRejectedOnGet)> entries,
-        int[] parameterIndexByEntry)
+        int[] parameterIndexByEntry,
+        bool reflectionTier = false)
     {
         var parameters = constructor.Parameters;
         for (int p = 0; p < parameters.Length; p++)
         {
-            var found = FindParameterEntry(compilation, entries, parameters[p], byStringKey: true);
+            var found = FindParameterEntry(compilation, entries, parameters[p], byStringKey: true, reflectionTier);
             if (found < 0)
             {
-                found = FindParameterEntry(compilation, entries, parameters[p], byStringKey: false);
+                found = FindParameterEntry(compilation, entries, parameters[p], byStringKey: false, reflectionTier);
             }
             // an already-claimed entry (two parameters differing only by case, or one parameter's key
             // being another's name) would emit a constructor call with a hole; reject the whole candidate instead
@@ -3031,7 +3097,8 @@ static class ObjectParser
         Compilation compilation,
         List<(string Name, ITypeSymbol Type, SetterKind Setter, int IntKey, string StringKey, bool RequiredModifier, LocationInfo? Location, CustomFormatterModel? Custom, string? ShadowedBaseType, bool ExplicitKey, bool Writable, bool NullRejectedOnSet, bool NullRejectedOnGet)> entries,
         IParameterSymbol parameter,
-        bool byStringKey)
+        bool byStringKey,
+        bool reflectionTier = false)
     {
         for (int e = 0; e < entries.Count; e++)
         {
@@ -3044,7 +3111,7 @@ static class ObjectParser
             var candidate = byStringKey ? entries[e].StringKey : entries[e].Name;
             if (candidate.Length != 0
                 && string.Equals(candidate, parameter.Name, StringComparison.OrdinalIgnoreCase)
-                && IsParameterAssignable(compilation, entries[e].Type, parameter.Type))
+                && IsParameterAssignable(compilation, entries[e].Type, parameter.Type, reflectionTier))
             {
                 return e;
             }

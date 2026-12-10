@@ -1477,7 +1477,7 @@ The minimum Unity version is 2022.3.12f1. There are two installation steps; do b
 2. Install the `MessagePack.Unity` package by git URL: open the Package Manager window, press `Add Package from git URL...` and enter
 
    ```
-   https://github.com/Cysharp/MessagePack-CSharp.git?path=src/MessagePack.Unity#v4.1.0
+   https://github.com/Cysharp/MessagePack-CSharp.git?path=src/MessagePack.Unity#v4.1.1
    ```
 
 `MessagePack.Unity` adds formatters for `Vector2`, `Vector3`, `Vector4`, `Quaternion`, `Color`, `Color32`, `Bounds`, `Rect`, `Keyframe`, `AnimationCurve`, `Matrix4x4`, `Gradient`, `RectOffset`, `LayerMask`, `Vector2Int`, `Vector3Int`, `RangeInt`, `RectInt` and `BoundsInt`. Enable them with `WithUnity()`:
