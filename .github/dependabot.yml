@@ -13,3 +13,11 @@ updates:
   # pinned to v3 on purpose: the tests and benchmarks that compare with v3, or load a library built against it
   - dependency-name: MessagePack.Annotations
   - dependency-name: MessagePackAnalyzer
+  # the floors MessagePack.csproj declares for its netstandard consumers: kept as low as the code allows on purpose,
+  # raised by hand (the comment there says when)
+  - dependency-name: System.Text.Json
+  - dependency-name: System.IO.Pipelines
+  - dependency-name: Microsoft.Bcl.AsyncInterfaces
+  - dependency-name: System.Collections.Immutable
+  - dependency-name: System.Memory
+  - dependency-name: System.Runtime.CompilerServices.Unsafe
