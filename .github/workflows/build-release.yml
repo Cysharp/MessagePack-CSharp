@@ -140,7 +140,9 @@ jobs:
       dry-run: ${{ inputs.dry-run }}
       release-upload: true
       # Match NuGet packages and symbol packages when present.
-      release-asset-path: ./nuget/*.*nupkg
+      # The run has one artifact (nuget), and the shared workflow's download extracts a single artifact into the
+      # workspace root, not into a directory named after it: the packages are at ./, not at ./nuget/.
+      release-asset-path: ./*.*nupkg
       tag: ${{ needs.validate-release.outputs.tag }}
       release-format: "{0}"
     secrets: inherit
