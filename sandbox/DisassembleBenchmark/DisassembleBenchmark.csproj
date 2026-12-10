@@ -67,7 +67,7 @@
     <!-- CAPCOM RE:Dox: token-DOM structured data engine (parse to a token DOM, then bind);
          its msgpack side is map-form only (property-name keys, no positional contract,
          net10.0-only), so it is measured in AnswerMapBenchmark -->
-    <PackageReference Include="CAPCOM.REDox.MessagePack" Version="1.0.1" />
+    <PackageReference Include="CAPCOM.REDox.MessagePack" Version="1.0.3" />
     <!-- Binary Canonical Serialization (the Sui/Move wire format: positional, untagged, no null,
          byte-compatible with Rust's bcs crate). Reflection + compiled expression trees, no source
          generator; net11.0-only (C# 15 `union` for Option<T>). Its row rides a pre-mapped twin
