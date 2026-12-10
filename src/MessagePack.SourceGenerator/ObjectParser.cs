@@ -440,8 +440,10 @@ static class ObjectParser
                             stringKey = s;
                         }
                     }
-                    else if (!(argument is int i2 && intKey == i2) && !(argument is string s2 && stringKey == s2))
+                    else if (!ignored && !(argument is int i2 && intKey == i2) && !(argument is string s2 && stringKey == s2))
                     {
+                        // (an ignored member has no key to disagree about: the nearest declaration opted it out,
+                        // which is what the reflection tier looks at first)
                         // a farther declaration of the override chain keys the same storage differently: v3's tiers
                         // disagreed here (mpc kept one slot, the dynamic resolver wrote both),
                         // and a base-typed reader expects the base key, so the shape is refused rather than picked for
@@ -725,7 +727,7 @@ static class ObjectParser
             // (the reflection tier invokes an attributed constructor whatever its accessibility)
             if ((!suppressed && !IsConstructorAccessible(attributedConstructor, allowPrivate, parameterless: attributedConstructor.Parameters.Length == 0))
                 || !HasOnlyValueParameters(attributedConstructor)
-                || !TryMatchConstructor(context.SemanticModel.Compilation, attributedConstructor, entries, parameterIndexByEntry))
+                || !TryMatchConstructor(context.SemanticModel.Compilation, attributedConstructor, entries, parameterIndexByEntry, reflectionTier: suppressed))
             {
                 diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidSerializationConstructor, $"'{typeName}': the [SerializationConstructor] constructor must be accessible, take its parameters by value (no ref/out/in), and every parameter must match a serialized member by [Key] name or member name (case-insensitive) and assignable type.", LocationInfo.From(attributedConstructor) ?? typeLocation));
                 return Invalid(diagnostics);
@@ -744,7 +746,7 @@ static class ObjectParser
                 {
                     parameterIndexByEntry[i] = -1;
                 }
-                if (TryMatchConstructor(context.SemanticModel.Compilation, constructor, entries, parameterIndexByEntry))
+                if (TryMatchConstructor(context.SemanticModel.Compilation, constructor, entries, parameterIndexByEntry, reflectionTier: suppressed))
                 {
                     constructorParameterCount = constructor.Parameters.Length;
                     selectedConstructor = constructor;
@@ -2968,10 +2970,18 @@ static class ObjectParser
 
     // the runtime tiers (v3 and the reflection formatter) bind a member to a parameter through Type.IsAssignableFrom:
     // identity, reference (derived to base, class to interface) and boxing conversions - never numeric or user-defined
-    // ones, and never T to Nullable<T>
-    static bool IsParameterAssignable(Compilation compilation, ITypeSymbol memberType, ITypeSymbol parameterType)
+    // ones. Type.IsAssignableFrom also takes T for a Nullable<T> parameter, which generated types have never bound
+    // (MsgPack009 since 4.0.0); a type the reflection tier serves (reflectionTier) is checked by that tier's rule
+    static bool IsParameterAssignable(Compilation compilation, ITypeSymbol memberType, ITypeSymbol parameterType, bool reflectionTier)
     {
         if (SymbolEqualityComparer.Default.Equals(memberType, parameterType))
+        {
+            return true;
+        }
+        if (reflectionTier
+            && memberType.IsValueType
+            && parameterType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+            && SymbolEqualityComparer.Default.Equals(nullable.TypeArguments[0], memberType))
         {
             return true;
         }
@@ -3019,15 +3029,16 @@ static class ObjectParser
         Compilation compilation,
         IMethodSymbol constructor,
         List<(string Name, ITypeSymbol Type, SetterKind Setter, int IntKey, string StringKey, bool RequiredModifier, LocationInfo? Location, CustomFormatterModel? Custom, string? ShadowedBaseType, bool ExplicitKey, bool Writable, bool NullRejectedOnSet, bool NullRejectedOnGet)> entries,
-        int[] parameterIndexByEntry)
+        int[] parameterIndexByEntry,
+        bool reflectionTier = false)
     {
         var parameters = constructor.Parameters;
         for (int p = 0; p < parameters.Length; p++)
         {
-            var found = FindParameterEntry(compilation, entries, parameters[p], byStringKey: true);
+            var found = FindParameterEntry(compilation, entries, parameters[p], byStringKey: true, reflectionTier);
             if (found < 0)
             {
-                found = FindParameterEntry(compilation, entries, parameters[p], byStringKey: false);
+                found = FindParameterEntry(compilation, entries, parameters[p], byStringKey: false, reflectionTier);
             }
             // an already-claimed entry (two parameters differing only by case, or one parameter's key
             // being another's name) would emit a constructor call with a hole; reject the whole candidate instead
@@ -3044,7 +3055,8 @@ static class ObjectParser
         Compilation compilation,
         List<(string Name, ITypeSymbol Type, SetterKind Setter, int IntKey, string StringKey, bool RequiredModifier, LocationInfo? Location, CustomFormatterModel? Custom, string? ShadowedBaseType, bool ExplicitKey, bool Writable, bool NullRejectedOnSet, bool NullRejectedOnGet)> entries,
         IParameterSymbol parameter,
-        bool byStringKey)
+        bool byStringKey,
+        bool reflectionTier = false)
     {
         for (int e = 0; e < entries.Count; e++)
         {
@@ -3057,7 +3069,7 @@ static class ObjectParser
             var candidate = byStringKey ? entries[e].StringKey : entries[e].Name;
             if (candidate.Length != 0
                 && string.Equals(candidate, parameter.Name, StringComparison.OrdinalIgnoreCase)
-                && IsParameterAssignable(compilation, entries[e].Type, parameter.Type))
+                && IsParameterAssignable(compilation, entries[e].Type, parameter.Type, reflectionTier))
             {
                 return e;
             }
