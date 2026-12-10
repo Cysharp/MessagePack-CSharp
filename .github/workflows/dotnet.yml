@@ -21,15 +21,15 @@ jobs:
         with:
           fetch-depth: 0 # avoid shallow clone so nbgv can do its work.
       - uses: Cysharp/Actions/.github/actions/setup-dotnet@main
-      # pack runs package validation against the released 4.0.0, which rejects an assembly version below the baseline's
-      # 4.0.0.0 (CP0003); without a Version the packages build as 1.0.0
-      - run: dotnet build -c Release -t:build,pack -p:Version=4.0.0-ci
+      # pack runs package validation against the released 4.1.0, which rejects an assembly version below the baseline's
+      # 4.1.0.0 (CP0003); without a Version the packages build as 1.0.0
+      - run: dotnet build -c Release -t:build,pack -p:Version=4.1.0-ci
       - run: dotnet test -c Release --no-build
       # the packages as a consumer gets them (tests/PackageSmoke): the packaged source generator, the Annotations shim's
       # forwarders against a v3-built library, the compression packages' native dependencies. Every other test project
       # uses ProjectReference, so this is the only place the nupkgs themselves are exercised.
-      - run: dotnet pack MessagePack.Release.slnf -c Release -o ./smoke-feed -p:Version=4.0.0-smoke
-      - run: dotnet run --project tests/PackageSmoke/App/App.csproj -c Release -p:SmokeVersion=4.0.0-smoke -p:SmokeFeed=$GITHUB_WORKSPACE/smoke-feed
+      - run: dotnet pack MessagePack.Release.slnf -c Release -o ./smoke-feed -p:Version=4.1.0-smoke
+      - run: dotnet run --project tests/PackageSmoke/App/App.csproj -c Release -p:SmokeVersion=4.1.0-smoke -p:SmokeFeed=$GITHUB_WORKSPACE/smoke-feed
 
   # The netstandard2.0 assets of MessagePack, MessagePack.LZ4 and MessagePack.Zstandard are what .NET Framework loads,
   # and the net48 test project is the only thing that executes them; it is Windows-only (IsTestProject is false
