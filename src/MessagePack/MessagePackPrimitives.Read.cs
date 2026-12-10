@@ -1634,9 +1634,35 @@ public static partial class MessagePackPrimitives
             tokenSize = 0;
             return DecodeResult.TokenMismatch;
         }
+#if NET8_0_OR_GREATER
+        value = DecodeString(utf8, source.Length - headerSize);
+#else
         value = Encoding.UTF8.GetString(utf8);
+#endif
         return DecodeResult.Success;
     }
+
+#if NET8_0_OR_GREATER
+    // ASCII, the usual content of a str, is widened as Latin-1: one pass into the new string, where the UTF-8 decoder
+    // counts the characters first and decodes second. Every other payload is decoded as before, so the string is the
+    // same for every input. Up to 16 bytes are tested with one vector when 16 bytes are there to load (available counts
+    // the bytes from the payload's first to the end of the window); the bits of the bytes after the payload are masked off.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    static string DecodeString(ReadOnlySpan<byte> utf8, int available)
+    {
+        bool ascii;
+        if (utf8.Length <= 16 && available >= 16 && System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated)
+        {
+            var bytes = System.Runtime.Intrinsics.Vector128.LoadUnsafe(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(utf8));
+            ascii = (System.Runtime.Intrinsics.Vector128.ExtractMostSignificantBits(bytes) & ((1u << utf8.Length) - 1)) == 0;
+        }
+        else
+        {
+            ascii = Ascii.IsValid(utf8);
+        }
+        return ascii ? Encoding.Latin1.GetString(utf8) : Encoding.UTF8.GetString(utf8);
+    }
+#endif
 
     // the longest string the runtime allocates (0x3FFFFFDF characters); a str of more bytes may still decode to fewer
     const int MaxStringLength = 0x3FFFFFDF;
