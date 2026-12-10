@@ -271,6 +271,9 @@ public sealed record ObjectModel(
     // the generated factory cannot name; a factory nested in the partial type constructs and registers them so the
     // source-generated-only chain resolves them
     EquatableArray<HarvestedBuiltInModel> PrivateHarvestedBuiltIns = default,
+    // a generic type cannot hold the module initializer that registers them (CS8816): the nested formatter does, from
+    // its static constructor, once per closed type and before it resolves a member
+    bool PrivateTypesRegisteredByFormatter = false,
     // EnumAsString: the name formatters of the enums the members reach; the shared ones are emitted once per compilation
     // in MessagePack.Generated, the Nested ones inside this (AllowPrivate) type
     EquatableArray<EnumNamesModel> EnumNames = default);

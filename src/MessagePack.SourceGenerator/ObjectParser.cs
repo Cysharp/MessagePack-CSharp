@@ -987,13 +987,17 @@ static class ObjectParser
         // accessibility scope; what that run adds is registered by a factory nested in the partial type (see
         // ObjectEmitter), the one place that can spell those types
         var privateHarvestedBuiltIns = new List<HarvestedBuiltInModel>();
-        // (not for a generic type: the factory that registers these lives in the type and registers through a module
-        // initializer, which a generic type cannot hold (CS8816); the chains with a run-time tier still serve them)
-        if (allowPrivate && !type.IsGenericType)
+        // A generic type: a type nested in it (Settings<T>.Mode) mentions T, which the first pass drops, and what the
+        // assembly can name is closed where the type is closed (ClosedSerializedMemberTypes). What is left is what
+        // only this scope can name: the pass keeps the type parameters, and a pass without the scope says what to
+        // take away. 4.1.0 skipped generic types here, so a private enum of one had no formatter in the chain
+        // without a run-time tier (Native AOT: NotSupportedException at the first Serialize).
+        if (allowPrivate)
         {
             var scopedGenerics = new Dictionary<string, HarvestedGenericModel>();
             var scopedBuiltIns = new Dictionary<string, HarvestedBuiltInModel>();
             privateAccessScope = type;
+            harvestKeepsTypeParameters = type.IsGenericType;
             try
             {
                 foreach (var entry in entries)
@@ -1007,7 +1011,37 @@ static class ObjectParser
             finally
             {
                 privateAccessScope = null;
+                harvestKeepsTypeParameters = false;
                 DiscardClosureCutoffs(); // the same walk again, already reported
+            }
+            if (type.IsGenericType)
+            {
+                var nameableGenerics = new Dictionary<string, HarvestedGenericModel>();
+                var nameableBuiltIns = new Dictionary<string, HarvestedBuiltInModel>();
+                harvestKeepsTypeParameters = true;
+                try
+                {
+                    foreach (var entry in entries)
+                    {
+                        if (entry.Custom is null)
+                        {
+                            HarvestSerializedType(entry.Type, compilation, nameableGenerics, nameableBuiltIns);
+                        }
+                    }
+                }
+                finally
+                {
+                    harvestKeepsTypeParameters = false;
+                    DiscardClosureCutoffs();
+                }
+                foreach (var nameable in nameableBuiltIns.Keys)
+                {
+                    scopedBuiltIns.Remove(nameable);
+                }
+                foreach (var nameable in nameableGenerics.Keys)
+                {
+                    scopedGenerics.Remove(nameable);
+                }
             }
             foreach (var harvested in scopedBuiltIns)
             {
@@ -1095,6 +1129,7 @@ static class ObjectParser
             UnknownMembersRequired: unknownMembersRequired,
             RequiredDefaultedMembers: new EquatableArray<RequiredDefaultModel>([.. requiredDefaultedMembers]),
             PrivateHarvestedBuiltIns: new EquatableArray<HarvestedBuiltInModel>([.. privateHarvestedBuiltIns.OrderBy(static h => h.ClosedTypeName, StringComparer.Ordinal)]),
+            PrivateTypesRegisteredByFormatter: type.IsGenericType,
             EnumNames: new EquatableArray<EnumNamesModel>([.. enumNamesModels.Values.OrderBy(static m => m.FormatterName, StringComparer.Ordinal)]));
         return new ParseResult(model, new EquatableArray<DiagnosticInfo>([.. diagnostics]));
     }
@@ -1347,7 +1382,7 @@ static class ObjectParser
             // a type-level [MessagePackFormatter] on the enum is served by its declaring compilation's factory
             // (possibly another assembly's); harvesting the integer formatter here would register a competing default
             // for the same type
-            if (!ContainsTypeParameter(named)
+            if (!MentionsTypeParameterOutOfReach(named)
                 && IsAccessibleToGeneratedCode(named, compilation)
                 && !HasAttribute(named, FormatterAttributeName)
                 && EnumVariantFormatter(named) is { } variant)
@@ -1376,7 +1411,7 @@ static class ObjectParser
         }
         // only fully closed, factory-visible instantiations: open members of a generic container flow type parameters,
         // and a private nested type cannot be typeof'ed from the generated factory
-        if (ContainsTypeParameter(named) || !IsAccessibleToGeneratedCode(named, compilation))
+        if (MentionsTypeParameterOutOfReach(named) || !IsAccessibleToGeneratedCode(named, compilation))
         {
             return;
         }
@@ -1609,7 +1644,7 @@ static class ObjectParser
         {
             return; // rank > 4 is unsupported at runtime too (v3-parity)
         }
-        if (ContainsTypeParameter(array) || !IsAccessibleToGeneratedCode(array, compilation))
+        if (MentionsTypeParameterOutOfReach(array) || !IsAccessibleToGeneratedCode(array, compilation))
         {
             return;
         }
@@ -2102,7 +2137,7 @@ static class ObjectParser
     // type-level [MessagePackFormatter], ExpandoObject) stay off the registry
     static void HarvestCollectionCatchAll(INamedTypeSymbol named, Compilation compilation, Dictionary<string, HarvestedGenericModel> userGenerics, Dictionary<string, HarvestedBuiltInModel> builtIns, int closureDepth = 0)
     {
-        if (ContainsTypeParameter(named) || !IsAccessibleToGeneratedCode(named, compilation))
+        if (MentionsTypeParameterOutOfReach(named) || !IsAccessibleToGeneratedCode(named, compilation))
         {
             return;
         }
@@ -2274,6 +2309,13 @@ static class ObjectParser
     // second pass, the partial type whose nested factory registers what only it can name
     [ThreadStatic]
     static INamedTypeSymbol? privateAccessScope;
+
+    // during the second pass of a generic AllowPrivate type: the factory that registers the result is nested in the
+    // generic type, so it can spell a type that mentions the type parameters (Settings<T>.Mode, List<Settings<T>.Mode>)
+    [ThreadStatic]
+    static bool harvestKeepsTypeParameters;
+
+    static bool MentionsTypeParameterOutOfReach(ITypeSymbol type) => !harvestKeepsTypeParameters && ContainsTypeParameter(type);
 
     // [Obsolete("...", error: true)]: the second constructor argument, or the IsError named argument
     static bool IsObsoleteError(ISymbol symbol)

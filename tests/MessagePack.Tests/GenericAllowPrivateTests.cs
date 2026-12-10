@@ -252,6 +252,66 @@ public class GenericAllowPrivateTests
         Assert.Equal(["42", "912A", "42", "91912A", "InvalidOperationException", "42", "912A"], Run(Types));
     }
 
+    [Fact]
+    public void PrivateNestedTypesOfAGenericType_AreServedWithoutARunTimeTier()
+    {
+        // a private enum of a generic AllowPrivate type, alone and inside Nullable, List and Dictionary: only the type
+        // itself can name them, and for a generic type nothing registered their formatters. The chains with a run-time
+        // tier closed them on demand; DefaultAot had nothing (Native AOT: NotSupportedException at the first Serialize).
+        const string Types = """
+            [MessagePackObject(AllowPrivate = true)]
+            public partial class Settings<T>
+            {
+                private enum Mode { Off, On }
+
+                [Key(0)] private Mode mode = Mode.On;
+                [Key(1)] private Mode? previous;
+                [Key(2)] private List<Mode> history = new List<Mode>();
+                [Key(3)] private Dictionary<string, Mode>? named;
+                [Key(4)] public T? Value { get; set; }
+                [Key(5)] public List<T>? Values { get; set; }
+
+                public void Switch()
+                {
+                    history.Add(mode);
+                    previous = mode;
+                    mode = Mode.Off;
+                    named = new Dictionary<string, Mode> { ["was"] = Mode.On };
+                }
+
+                public string Describe() => mode + "/" + previous + "/" + history.Count + "/" + named?.Count;
+            }
+
+            [MessagePackObject]
+            public class Outer
+            {
+                [Key(0)] public Settings<int>? Ints { get; set; }
+                [Key(1)] public Settings<string>? Strings { get; set; }
+            }
+
+            public static class Probe
+            {
+                public static string Run()
+                {
+                    var ints = new Settings<int> { Value = 4, Values = new List<int> { 1 } };
+                    ints.Switch();
+                    var outer = new Outer { Ints = ints, Strings = new Settings<string> { Value = "s" } };
+                    var bytes = MessagePackSerializer.Serialize(outer, Chains.Aot);
+                    var back = MessagePackSerializer.Deserialize<Outer>(bytes, Chains.Aot);
+                    return MessagePackSerializer.ConvertToJson(bytes) + "\n" + back.Ints!.Describe() + " " + back.Strings!.Describe();
+                }
+            }
+            """;
+
+        Assert.Empty(RunGenerator(Header + Types).Diagnostics);
+        Assert.Equal(
+            [
+                """[[0,1,[1],{"was":1},4,[1]],[1,null,[],null,"s",null]]""",
+                "Off/On/1/1 On//0/",
+            ],
+            Run(Types));
+    }
+
     static string[] Run(string types)
     {
         var assembly = AnalyzerTestHost.CompileAndLoad(Header + types, withGenerator: true);
