@@ -270,10 +270,19 @@ public static partial class MessagePackSerializer
     public static void Deserialize<T>(in ReadOnlySequence<byte> source, ref T value, MessagePackSerializerOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        DeserializeSequence(in source, ref value, options, options.RejectTrailingData);
+    }
+
+    // rejectTrailingData: the option, for the entry that is given the whole input. The PipeReader entries pass false:
+    // they hand over the one message they located and leave what follows it to the caller, by contract, and the
+    // option does not reach inside that message either (the sync Stream entry never looked there; 4.1.0's async
+    // entries did, so the same framed data was a value through one and an exception through the other)
+    static void DeserializeSequence<T>(in ReadOnlySequence<byte> source, ref T value, MessagePackSerializerOptions options, bool rejectTrailingData)
+    {
         var processor = options.MessageProcessor;
         if (processor != null)
         {
-            if (options.RejectTrailingData && processor.DefinesMessageBoundaries)
+            if (rejectTrailingData && processor.DefinesMessageBoundaries)
             {
                 RejectDataAfterContainer(processor, in source);
             }
@@ -281,11 +290,11 @@ public static partial class MessagePackSerializer
             {
                 try
                 {
-                    if (options.RejectTrailingData && !processor.DefinesMessageBoundaries)
+                    if (rejectTrailingData && !processor.DefinesMessageBoundaries)
                     {
                         RejectTrailingData(MessageLength(in source), source.Length);
                     }
-                    DeserializeDecoded(ref value, in decoded, source, options, options.RejectTrailingData);
+                    DeserializeDecoded(ref value, in decoded, source, options, rejectTrailingData);
                 }
                 finally
                 {
@@ -297,7 +306,7 @@ public static partial class MessagePackSerializer
 
         var state = new DeserializeState(options.MaxDepth, source.Length);
         var consumed = DeserializeSequenceOrSpan(ref value, in source, options, ref state);
-        if (options.RejectTrailingData)
+        if (rejectTrailingData)
         {
             RejectTrailingData(consumed, source.Length);
         }

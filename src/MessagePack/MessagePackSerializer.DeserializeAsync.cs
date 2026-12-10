@@ -117,7 +117,7 @@ public static partial class MessagePackSerializer
                     try
                     {
                         // pass 2: the slice is exactly one value, so the sync entry applies as-is.
-                        Deserialize(in message, ref value, options);
+                        DeserializeSequence(in message, ref value, options, rejectTrailingData: false);
                     }
                     catch
                     {
@@ -276,7 +276,7 @@ public static partial class MessagePackSerializer
                     T value = default!;
                     try
                     {
-                        Deserialize(in message, ref value, options);
+                        DeserializeSequence(in message, ref value, options, rejectTrailingData: false);
                     }
                     catch
                     {
