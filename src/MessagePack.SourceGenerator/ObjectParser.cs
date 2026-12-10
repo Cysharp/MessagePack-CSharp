@@ -2713,6 +2713,11 @@ static class ObjectParser
         }
         if (type.TypeKind == TypeKind.TypeParameter)
         {
+            if (policy == OmitNull && type is ITypeParameterSymbol { HasValueTypeConstraint: true } or ITypeParameterSymbol { HasUnmanagedTypeConstraint: true })
+            {
+                // `where T : struct`: never null, so always written, and a null test on it does not compile (CS0037)
+                return null;
+            }
             return policy == OmitNull
                 ? "{0} is not null"
                 : $"!global::System.Collections.Generic.EqualityComparer<{type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>.Default.Equals({{0}}, default!)";
