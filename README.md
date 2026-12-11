@@ -1070,7 +1070,7 @@ public sealed partial class ColorFormatter<TWriteBuffer, TReadBuffer> : IMessage
 }
 ```
 
-The read and write methods (`WriteInt32`, `ReadString`, `WriteArrayHeader`, ...) are the buffer extensions described under [`MessagePackPrimitives`](#messagepackprimitives); the tables of [`MessagePackWriter`](#messagepackwriter) and [`MessagePackReader`](#messagepackreader) list them by name.
+The read and write methods (`WriteInt32`, `ReadString`, `WriteArrayHeader`, ...) are the buffer extensions described under [Buffers](#buffers-serializerfoundation); the tables of [`MessagePackWriter`](#messagepackwriter) and [`MessagePackReader`](#messagepackreader) list them by name.
 
 **Important**: a formatter must *read or write exactly one data structure*. The example above writes a single integer. To write more than one element, precede them with an array or map header, and read the entire array or map when deserializing:
 
@@ -1152,7 +1152,15 @@ A formatter is put to use in one of two ways: with [`[MessagePackFormatter]`](#m
 
 ## Primitive API
 
-To build or take apart a message by hand, outside a formatter (a protocol envelope around serialized values, for example), there are two levels. `MessagePackPrimitives` reads and writes single tokens over spans. It is what the serializer itself is built on, and it is the one we recommend. `MessagePackWriter` and `MessagePackReader` are the simpler way: they keep the position and manage the memory for you. Both are available on every target framework, Unity included, and the tokens have the same names at every level: `TryWriteInt32`, `buffer.WriteInt32`, `writer.WriteInt32`.
+To build or take apart a message by hand, outside a formatter (a protocol envelope around serialized values, for example), there are three levels. The tokens have the same names at every level: `TryWriteInt32`, `buffer.WriteInt32`, `writer.WriteInt32`.
+
+| Level | Reads and writes | Use it when | Targets |
+| --- | --- | --- | --- |
+| [`MessagePackPrimitives`](#messagepackprimitives) | A span you own | You keep the position and the size yourself. It is what the serializer itself is built on. | All, Unity included |
+| [Buffers](#buffers-serializerfoundation) | An `IBufferWriter<byte>`, a `ReadOnlySequence<byte>` or a span, in place | The destination or the source already exists (a `PipeWriter`, a pooled writer, a transport frame), or the code is on a hot path. | `net9.0` and later |
+| [`MessagePackWriter`](#messagepackwriter) / [`MessagePackReader`](#messagepackreader) | Pooled memory that the writer manages | You want a `byte[]` with the least code, or you target `netstandard` or Unity. | All, Unity included |
+
+For performance we recommend the first two. `MessagePackWriter` and `MessagePackReader` are the simpler way: they keep the position and manage the memory for you.
 
 ### `MessagePackPrimitives`
 
@@ -1194,10 +1202,13 @@ There are three families:
 
 With `InsufficientBuffer`, `tokenSize` is the number of bytes the token needs, so a reader that receives its data in pieces fetches that much and retries. `TryReadToken` reads any token by its structure, without decoding the value, for skipping and scanning.
 
+### Buffers (SerializerFoundation)
+
 The same tokens are extension methods on the buffers of [SerializerFoundation](https://github.com/Cysharp/SerializerFoundation), `IWriteBuffer` and `IReadBuffer`: `buffer.WriteInt32(value)`, `buffer.ReadInt32()`. These are the methods a [formatter](#low-level-api-imessagepackformatter) calls. They keep the position, grow the output, and throw `MessagePackSerializationException` on a mismatch or on truncated data. Outside a formatter, create the buffer yourself:
 
 ```csharp
-using SerializerFoundation;
+using MessagePack;          // the token methods
+using SerializerFoundation; // the buffers
 
 var output = new ArrayBufferWriter<byte>();
 
@@ -1215,11 +1226,47 @@ var id = readBuffer.ReadInt32();
 var args = MessagePackSerializer.Deserialize<ReadOnlySpanReadBuffer, Arguments>(ref readBuffer, options);
 ```
 
-These buffers are ref structs and, like the `Serialize` and `Deserialize` overloads that take one, need `net9.0` or later.
+A buffer works directly on what it is given: a write buffer writes into its destination with no copy in between, and a read buffer reads its source in place. Choose it by what you hold:
+
+| Buffer | Over | Notes |
+| --- | --- | --- |
+| `BufferWriterWriteBuffer` | An `IBufferWriter<byte>`: a `PipeWriter`, an `ArrayBufferWriter<byte>`, a pooled writer of your own | Writes into the writer's current span. `Flush` commits to the writer. |
+| `SpanWriteBuffer` | A `Span<byte>` of fixed size, such as `stackalloc` memory | Never grows. Throws when the span is full. |
+| `ReadOnlySpanReadBuffer` | A `ReadOnlySpan<byte>` or a `byte[]` | |
+| `ReadOnlySequenceReadBuffer` | A `ReadOnlySequence<byte>`, such as one from a `PipeReader` | Reads each segment in place. Dispose it: a token that straddles two segments may rent memory. |
+
+This is the level to use when the destination is already an `IBufferWriter<byte>`, as with `new MessagePackWriter(bufferWriter)` in v3. To hand a buffer to a method of your own, take it by `ref`, and never copy it:
+
+```csharp
+public int Write(Request request, IBufferWriter<byte> output)
+{
+    var buffer = new BufferWriterWriteBuffer(output);
+    WriteHeader(ref buffer);
+    MessagePackSerializer.Serialize(ref buffer, request.Arguments, options);
+    buffer.Flush();
+    return checked((int)buffer.BytesWritten);
+}
+
+static void WriteHeader(ref BufferWriterWriteBuffer buffer)
+{
+    buffer.WriteArrayHeader(2);
+    buffer.WriteString("Add");
+}
+```
+
+With `BufferWriterWriteBuffer`:
+
+* Call `Flush` when the message is complete. Until then the last bytes are in the writer's span but the writer has not been advanced past them. `BytesWritten` counts them either way.
+* Do not write to the same `IBufferWriter<byte>` by another route before `Flush`.
+* When a write throws, the writer may already hold the first part of the message, because bytes are committed each time the current span is used up. Discard or reset the writer.
+
+These buffers are ref structs and, like the `Serialize` and `Deserialize` overloads that take one, need `net9.0` or later and C# 13 or later.
 
 ### `MessagePackWriter`
 
 The writer collects the message in pooled memory and grows as it goes, so there is no destination to size. Nothing reaches the output before `ToArray` or `WriteTo`, so there is no `Flush`.
+
+When the destination is already an `IBufferWriter<byte>`, write through a [`BufferWriterWriteBuffer`](#buffers-serializerfoundation) instead. `WriteTo(bufferWriter)` copies the finished message, and every writer rents its memory from the pool and returns it. That fixed cost shows when small messages are written often.
 
 ```csharp
 using var writer = new MessagePackWriter();
