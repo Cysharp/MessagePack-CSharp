@@ -1644,8 +1644,8 @@ public static partial class MessagePackPrimitives
 
 #if NET8_0_OR_GREATER
     // ASCII, the usual content of a str, is widened as Latin-1: one pass into the new string, where the UTF-8 decoder
-    // counts the characters first and decodes second. Every other payload is decoded as before, so the string is the
-    // same for every input. Up to 16 bytes are tested with one vector when 16 bytes are there to load (available counts
+    // counts the characters first and decodes second. Every other payload goes through the UTF-8 decoder, so the string
+    // is the same for every input. Up to 16 bytes are tested with one vector when 16 bytes are there to load (available counts
     // the bytes from the payload's first to the end of the window); the bits of the bytes after the payload are masked off.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     static string DecodeString(ReadOnlySpan<byte> utf8, int available)
@@ -1660,7 +1660,26 @@ public static partial class MessagePackPrimitives
         {
             ascii = Ascii.IsValid(utf8);
         }
-        return ascii ? Encoding.Latin1.GetString(utf8) : Encoding.UTF8.GetString(utf8);
+        if (ascii)
+        {
+            return Encoding.Latin1.GetString(utf8);
+        }
+        return utf8.Length <= ShortUtf8Bytes ? DecodeShortUtf8(utf8) : Encoding.UTF8.GetString(utf8);
+    }
+
+    // A payload of up to 256 bytes that is not ASCII is decoded into a stack window and copied into the string: GetString
+    // would count the characters first, a walk that costs more than the copy (measured up to 255 bytes). UTF-8 never
+    // decodes to more chars than it has bytes (a malformed byte becomes one U+FFFD), so the window always holds the result.
+    // The frame is a leaf (512 bytes, not zeroed), never on a recursive path.
+    const int ShortUtf8Bytes = 256;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    [System.Runtime.CompilerServices.SkipLocalsInit]
+    static string DecodeShortUtf8(ReadOnlySpan<byte> utf8)
+    {
+        Span<char> chars = stackalloc char[ShortUtf8Bytes];
+        int written = Encoding.UTF8.GetChars(utf8, chars);
+        return new string(chars.Slice(0, written));
     }
 #endif
 
