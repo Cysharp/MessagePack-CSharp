@@ -174,6 +174,8 @@ public sealed partial class PointFormatterFactory : MessagePackFormatterFactory
 
 Both types remain for building or reading a message by hand, with new construction and method names. The same method names apply to the buffers inside a formatter.
 
+`MessagePackWriter` no longer wraps an `IBufferWriter<byte>`. It collects the message in pooled memory and copies it out at the end. Code that wrote into an `IBufferWriter<byte>` in v3 should move to `BufferWriterWriteBuffer`, as in the first row of the table below.
+
 ```csharp
 using var writer = new MessagePackWriter();
 writer.WriteArrayHeader(2);
@@ -186,7 +188,8 @@ using var reader = new MessagePackReader(bytes);
 
 | v3 writer | v4 |
 |---|---|
-| `new MessagePackWriter(bufferWriter)` ... `Flush()` | `new MessagePackWriter()` ... `ToArray()` / `WriteTo(...)`. No `Flush`. |
+| `new MessagePackWriter(bufferWriter)` ... `Flush()`, on `net9.0` and later | `new BufferWriterWriteBuffer(bufferWriter)` ... `Flush()`. It writes into the `IBufferWriter<byte>` with no copy, as the v3 writer did. See [Buffers](../README.md#buffers-serializerfoundation). |
+| The same on `netstandard` or Unity, or to get a `byte[]` | `new MessagePackWriter()` ... `ToArray()` / `WriteTo(...)`. No `Flush`. |
 | `Write(int)`, `Write(string)`, `Write(bool)`, ... | `WriteInt32`, `WriteString`, `WriteBoolean`, ... (one name per type) |
 | `Write(byte[])` | `WriteBinary` |
 | `Write(DateTime)` | `WriteTimestamp` |
