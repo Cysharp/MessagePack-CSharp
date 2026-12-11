@@ -8,7 +8,7 @@
        SmokeFeed is added to the restore sources (nuget.org stays for the third-party dependencies), SmokeVersion is the
        version the packages were packed with. -->
   <PropertyGroup>
-    <SmokeVersion Condition="'$(SmokeVersion)' == ''">4.1.0-smoke</SmokeVersion>
+    <SmokeVersion Condition="'$(SmokeVersion)' == ''">4.1.1-smoke</SmokeVersion>
     <RestoreAdditionalProjectSources Condition="'$(SmokeFeed)' != ''">$(SmokeFeed)</RestoreAdditionalProjectSources>
     <!-- a different version of the packages per run is the point; never take a stale copy from the global cache -->
     <RestoreNoHttpCache>true</RestoreNoHttpCache>
