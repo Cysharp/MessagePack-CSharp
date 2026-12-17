@@ -15,6 +15,7 @@ if (args.Contains("--verify"))
     ok &= VerifyTryWriteInt32();
     ok &= VerifyTryReadInt32();
     ok &= VerifyUtf8Transcode();
+    ok &= VerifyStringCollectionLoops();
     ok &= VerifyNarrowWrite();
     ok &= VerifyExtTimestampWrite();
     ok &= VerifyPocoSerializers();
@@ -89,6 +90,27 @@ if (args.Contains("--simdjson-check"))
     Console.WriteLine($"the structs:        v4 array {simdjson.V4Length:N0} | v4 map {simdjson.V4MapLength:N0} | nb array {simdjson.NerdbankLength:N0} | nb map {simdjson.NerdbankMapLength:N0} | json {simdjson.JsonLength:N0}   (bytes written)");
     Console.WriteLine($"the whole document: v4 array {simdjson.WholeV4Length:N0} | v4 map {simdjson.WholeV4MapLength:N0} | twitter.json {simdjson.WholeFileLength:N0}   (bytes read)");
     Console.WriteLine("SimdjsonTwitterBenchmark setup: all OK");
+    return 0;
+}
+
+// the strings of AnswerBenchmark's graph through the library's string writer and the former one, one by one
+if (args.Contains("--utf8-answer"))
+{
+    Utf8TranscodeBenchmark.CompareAnswerStrings();
+    return 0;
+}
+
+// where Encoding.Latin1.GetString's time goes for an ASCII payload (TryReadStringBenchmark.CompareAsciiToString)
+if (args.Contains("--ascii-string-ab"))
+{
+    TryReadStringBenchmark.CompareAsciiToString();
+    return 0;
+}
+
+// StringCollectionLoopBenchmark's rows in one process, in turn (see InProcessComparison)
+if (args.Contains("--stringloop-ab"))
+{
+    StringCollectionLoopBenchmark.Compare();
     return 0;
 }
 
@@ -1611,16 +1633,30 @@ static bool VerifyUtf8Transcode()
         ("GetBytes", Utf8TranscodeBenchmark.WriteStringGetBytes),
         ("TryGetBytes", Utf8TranscodeBenchmark.WriteStringTryGetBytes),
         ("FromUtf16", Utf8TranscodeBenchmark.WriteStringFromUtf16),
+        ("PackBlocks", Utf8TranscodeBenchmark.WriteStringPackBlocks),
     };
 
     // char lengths around every header-class boundary, both the byteCount == length side
     // (ascii) and the straddle zones where 3*length crosses a class (japanese)
-    int[] lengths = [0, 1, 10, 11, 12, 31, 32, 63, 85, 86, 127, 128, 255, 256, 21845, 21846, 65535, 65536];
+    int[] lengths = [0, 1, 7, 8, 9, 10, 11, 12, 15, 16, 17, 18, 19, 23, 24, 25, 26, 27, 31, 32, 33, 34, 35, 63, 85, 86, 127, 128, 255, 256, 21845, 21846, 65535, 65536];
     var contents = new (string Name, Func<int, string> Make)[]
     {
         ("Ascii", n => new string('x', n)),
         ("Japanese", n => new string('あ', n)),
         ("Mixed", n => string.Create(n, 0, (span, _) => { for (int i = 0; i < span.Length; i++) span[i] = (i % 3 == 0) ? 'あ' : 'x'; })),
+        // one, two and three bytes a char by turns, every phase against the 8-char blocks
+        ("OneTwoThree", n => string.Create(n, 0, (span, _) => { for (int i = 0; i < span.Length; i++) span[i] = (i % 3) switch { 0 => 'x', 1 => '\u00e9', _ => '\u3042' }; })),
+        ("TwoBytes", n => new string('\u0416', n)),
+        ("AsciiThenJapanese", n => string.Create(n, 0, (span, _) => { for (int i = 0; i < span.Length; i++) span[i] = i < span.Length / 3 ? 'x' : '\u3042'; })),
+        ("JapaneseThenAscii", n => string.Create(n, 0, (span, _) => { for (int i = 0; i < span.Length; i++) span[i] = i < span.Length / 3 ? '\u3042' : 'x'; })),
+        // pairs (4 bytes each) among three-byte chars, at every phase; a lone low and a lone high half
+        ("Pairs", n => string.Create(n, 0, (span, _) => { for (int i = 0; i < span.Length; i++) span[i] = '\u3042'; for (int i = 5; i + 1 < span.Length; i += 11) { span[i] = '\ud83d'; span[i + 1] = '\ude00'; } })),
+        ("LoneHalves", n => string.Create(n, 0, (span, _) => { for (int i = 0; i < span.Length; i++) span[i] = (i % 13) switch { 4 => '\ude00', 9 => '\ud83d', _ => '\u3042' }; })),
+        ("LastCharHighHalf", n => string.Create(n, 0, (span, _) => { for (int i = 0; i < span.Length; i++) span[i] = '\u3042'; if (span.Length > 0) span[^1] = '\ud83d'; })),
+        // prose: ASCII with a char that is not, here and there, and runs of each
+        ("Sparse", n => string.Create(n, 0, (span, _) => { for (int i = 0; i < span.Length; i++) span[i] = i % 50 == 10 ? '\u2014' : 'x'; })),
+        ("Runs", n => string.Create(n, 0, (span, _) => { for (int i = 0; i < span.Length; i++) span[i] = (i / 11) % 2 == 0 ? 'x' : '\u3042'; })),
+        ("LongRuns", n => string.Create(n, 0, (span, _) => { for (int i = 0; i < span.Length; i++) span[i] = (i / 37) % 3 == 1 ? '\u3042' : 'x'; })),
         // lone surrogates: both APIs must agree on U+FFFD replacement
         ("LoneSurrogate", n => string.Create(n, 0, (span, _) => { for (int i = 0; i < span.Length; i++) span[i] = (i % 5 == 2) ? '\ud800' : 'x'; })),
     };
@@ -1645,6 +1681,20 @@ static bool VerifyUtf8Transcode()
         }
     }
     return ok;
+}
+
+static bool VerifyStringCollectionLoops()
+{
+    try
+    {
+        new StringCollectionLoopBenchmark().Setup();
+        return true;
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"NG StringCollectionLoop: {ex.Message}");
+        return false;
+    }
 }
 
 static bool VerifyNarrowWrite()
