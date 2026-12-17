@@ -254,6 +254,109 @@ public class AotSerializationTests
         Assert.Null(empty.Custom);
     }
 
+    // string[], List<string> and Dictionary<string, V> go through the collection formatters' loops for strings (StringCollectionLoops); the
+    // bytes are the ones the per-element route writes
+    [Fact]
+    public void StringCollectionsKnownAnswer()
+    {
+        var value = new AotStringCollections
+        {
+            Array = ["a", null, "bc"],
+            List = ["x", null],
+            Strings = new Dictionary<string, string?> { ["k"] = "v", ["n"] = null },
+            Ints = new Dictionary<string, int> { ["i"] = 300 },
+            Longs = new Dictionary<string, long> { ["l"] = -1 },
+            Doubles = new Dictionary<string, double> { ["d"] = 1.5 },
+            Bools = new Dictionary<string, bool> { ["t"] = true },
+        };
+        byte[] expected =
+        [
+            0x97,
+            0x93, 0xa1, (byte)'a', 0xc0, 0xa2, (byte)'b', (byte)'c',
+            0x92, 0xa1, (byte)'x', 0xc0,
+            0x82, 0xa1, (byte)'k', 0xa1, (byte)'v', 0xa1, (byte)'n', 0xc0,
+            0x81, 0xa1, (byte)'i', 0xcd, 0x01, 0x2c,
+            0x81, 0xa1, (byte)'l', 0xff,
+            0x81, 0xa1, (byte)'d', 0xcb, 0x3f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x81, 0xa1, (byte)'t', 0xc3,
+        ];
+        var bytes = V4.Serialize(value, Options);
+        Assert.Equal(expected, bytes);
+
+        var back = V4.Deserialize<AotStringCollections>(bytes, Options)!;
+        Assert.Equal(value.Array, back.Array);
+        Assert.Equal(value.List, back.List);
+        Assert.Equal(value.Strings, back.Strings);
+        Assert.Equal(value.Ints, back.Ints);
+        Assert.Equal(value.Longs, back.Longs);
+        Assert.Equal(value.Doubles, back.Doubles);
+        Assert.Equal(value.Bools, back.Bools);
+    }
+
+    // many strings of every kind and length, enough of them for the buffer to grow inside the loops
+    [Fact]
+    public void StringCollectionsLargeRoundtrip()
+    {
+        var random = new Random(20261217);
+        string? Next(int n)
+        {
+            if (n % 17 == 0) return null;
+            var chars = new char[n % 13 == 0 ? random.Next(200, 3000) : random.Next(0, 40)];
+            for (int i = 0; i < chars.Length; i++)
+            {
+                chars[i] = (n % 5) switch { 0 => (char)random.Next(0x3041, 0x3097), 1 => i % 6 == 3 ? 'é' : 'a', _ => (char)random.Next('a', 'z' + 1) };
+            }
+            return new string(chars);
+        }
+
+        var value = new AotStringCollections
+        {
+            Array = new string?[3000],
+            List = new List<string?>(),
+            Strings = new Dictionary<string, string?>(),
+            Ints = new Dictionary<string, int>(),
+            Longs = new Dictionary<string, long>(),
+            Doubles = new Dictionary<string, double>(),
+            Bools = new Dictionary<string, bool>(),
+        };
+        for (int n = 0; n < 3000; n++)
+        {
+            value.Array[n] = Next(n);
+            value.List.Add(Next(n + 1));
+            value.Strings["s" + n + Next(1)] = Next(n + 2);
+            value.Ints["i" + n] = random.Next(int.MinValue, int.MaxValue);
+            value.Longs["l" + n] = random.NextInt64(long.MinValue, long.MaxValue);
+            value.Doubles["d" + n] = random.NextDouble();
+            value.Bools["b" + n] = (n & 1) == 0;
+        }
+
+        var bytes = V4.Serialize(value, Options);
+        var back = V4.Deserialize<AotStringCollections>(bytes, Options)!;
+        Assert.Equal(value.Array, back.Array);
+        Assert.Equal(value.List, back.List);
+        Assert.Equal(value.Strings, back.Strings);
+        Assert.Equal(value.Ints, back.Ints);
+        Assert.Equal(value.Longs, back.Longs);
+        Assert.Equal(value.Doubles, back.Doubles);
+        Assert.Equal(value.Bools, back.Bools);
+        Assert.Equal(bytes, V4.Serialize(back, Options));
+
+        // the bytes element by element, written by hand with the primitives: what the loops must equal
+        var writer = new ArrayBufferWriter<byte>();
+        void Str(string? s)
+        {
+            var span = writer.GetSpan(MessagePackPrimitives.GetMaxStringByteCount(s));
+            Assert.True(MessagePackPrimitives.TryWriteString(span, s, out int written));
+            writer.Advance(written);
+        }
+
+        var header = writer.GetSpan(16);
+        Assert.True(MessagePackPrimitives.TryWriteArrayHeader(header, value.Array.Length, out int headerBytes));
+        writer.Advance(headerBytes);
+        foreach (var s in value.Array) Str(s);
+        Assert.True(bytes.AsSpan(1, writer.WrittenCount).SequenceEqual(writer.WrittenSpan)); // behind the fixarray 7 of the object
+    }
+
     [Fact]
     public void SurrogateRoundtrip()
     {

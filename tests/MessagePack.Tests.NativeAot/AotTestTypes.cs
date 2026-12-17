@@ -96,6 +96,20 @@ public class AotGenericHolder
     [Key(1)] public AotGenericBox<string>? Words { get; set; }
 }
 
+// the collections of strings that the collection formatters write and read by loops of their own (Formatters/StringCollectionLoops.cs);
+// the loops that write string[] and List<string> run only where there is no JIT, so this is where they are tested
+[MessagePackObject]
+public class AotStringCollections
+{
+    [Key(0)] public string?[]? Array { get; set; }
+    [Key(1)] public List<string?>? List { get; set; }
+    [Key(2)] public Dictionary<string, string?>? Strings { get; set; }
+    [Key(3)] public Dictionary<string, int>? Ints { get; set; }
+    [Key(4)] public Dictionary<string, long>? Longs { get; set; }
+    [Key(5)] public Dictionary<string, double>? Doubles { get; set; }
+    [Key(6)] public Dictionary<string, bool>? Bools { get; set; }
+}
+
 // harvested BCL collection instantiations: List<string>, Dictionary<K,V>, string[],
 // tuples and custom ICollection<T> shapes ride GenericFormatterFactory on CoreCLR, which
 // the AOT chain omits — the factory's static constructions must serve them under ILC.

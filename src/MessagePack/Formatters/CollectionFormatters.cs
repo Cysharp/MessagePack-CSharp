@@ -42,6 +42,15 @@ public sealed partial class ArrayFormatter<TWriteBuffer, TReadBuffer, T> : IMess
 
         buffer.WriteArrayHeader(value.Length);
 
+#if NET9_0_OR_GREATER
+        if (StringCollectionLoops<TWriteBuffer, TReadBuffer>.UseWriteLoop && StringCollectionLoops<TWriteBuffer, TReadBuffer>.IsBuiltInString(f))
+        {
+            StringCollectionLoops<TWriteBuffer, TReadBuffer>.WriteStrings(ref buffer, Unsafe.As<string?[]>(value)); // see StringCollectionLoops
+            state.Exit();
+            return;
+        }
+#endif
+
         for (int i = 0; i < value.Length; i++)
         {
             f.Serialize(ref buffer, ref state, value[i]);
@@ -79,12 +88,22 @@ public sealed partial class ArrayFormatter<TWriteBuffer, TReadBuffer, T> : IMess
         if (value != null && value.Length == count && (typeof(T).IsValueType || value.GetType() == typeof(T[])))
         {
             result = value;
-            // AsSpan pays the array covariance check once
-            // a win only for generic T[], non-generic exact-typed loops should index directly
-            var span = result.AsSpan();
-            for (int i = 0; i < span.Length; i++)
+#if NET9_0_OR_GREATER
+            if (StringCollectionLoops<TWriteBuffer, TReadBuffer>.IsBuiltInString(f))
             {
-                f.Deserialize(ref buffer, ref state, ref span[i]);
+                // the built-in formatter does not read into the string an element holds: it assigns, as this does
+                StringCollectionLoops<TWriteBuffer, TReadBuffer>.ReadStrings(ref buffer, Unsafe.As<string?[]>(result));
+            }
+            else
+#endif
+            {
+                // AsSpan pays the array covariance check once
+                // a win only for generic T[], non-generic exact-typed loops should index directly
+                var span = result.AsSpan();
+                for (int i = 0; i < span.Length; i++)
+                {
+                    f.Deserialize(ref buffer, ref state, ref span[i]);
+                }
             }
         }
         else
@@ -147,6 +166,12 @@ public sealed partial class ListFormatter<TWriteBuffer, TReadBuffer, T> : IMessa
 
 #if NET9_0_OR_GREATER
         var span = CollectionsMarshal.AsSpan(value);
+        if (StringCollectionLoops<TWriteBuffer, TReadBuffer>.UseWriteLoop && StringCollectionLoops<TWriteBuffer, TReadBuffer>.IsBuiltInString(f))
+        {
+            StringCollectionLoops<TWriteBuffer, TReadBuffer>.WriteStrings(ref buffer, MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T, string?>(ref MemoryMarshal.GetReference(span)), span.Length)); // see StringCollectionLoops
+            state.Exit();
+            return;
+        }
         for (int i = 0; i < span.Length; i++)
         {
             f.Serialize(ref buffer, ref state, span[i]);
@@ -219,9 +244,16 @@ public sealed partial class ListFormatter<TWriteBuffer, TReadBuffer, T> : IMessa
                 // it does on the growing path and downlevel
                 span.Slice(previousCount).Clear();
             }
-            for (int i = 0; i < span.Length; i++)
+            if (StringCollectionLoops<TWriteBuffer, TReadBuffer>.IsBuiltInString(f))
             {
-                f.Deserialize(ref buffer, ref state, ref span[i]);
+                StringCollectionLoops<TWriteBuffer, TReadBuffer>.ReadStrings(ref buffer, MemoryMarshal.CreateSpan(ref Unsafe.As<T, string?>(ref MemoryMarshal.GetReference(span)), span.Length)); // see StringCollectionLoops
+            }
+            else
+            {
+                for (int i = 0; i < span.Length; i++)
+                {
+                    f.Deserialize(ref buffer, ref state, ref span[i]);
+                }
             }
         }
 #else
