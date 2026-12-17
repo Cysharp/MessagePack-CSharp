@@ -1,0 +1,16 @@
+name: Issue
+description: Before posting an issue, please check it with a frontier AI model first.
+body:
+  - type: checkboxes
+    id: verified
+    attributes:
+      label: Before posting
+      options:
+        - label: "I have checked and verified this with a frontier model (e.g. GPT Astra, Claude Fable) at high effort."
+          required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+    validations:
+      required: true
