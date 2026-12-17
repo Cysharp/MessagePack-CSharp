@@ -1,7 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
-using System.Text;
-using System.Text.Unicode;
 
 namespace MessagePack;
 
@@ -460,91 +458,6 @@ public static partial class MessagePackPrimitives
             UnsafeWriteUInt32BigEndian(destination, 3, (uint)nanoseconds);
             UnsafeWriteUInt64BigEndian(destination, 7, unchecked((ulong)seconds));
             bytesWritten = 15;
-            return true;
-        }
-        bytesWritten = 0;
-        return false;
-    }
-
-    #endregion
-
-    #region String
-
-    /// <summary>
-    /// Writes a string in the smallest msgpack str format, or nil when null. Requires only the encoded size, the exact UTF-8 byte count plus header.
-    /// A destination sized with <see cref="GetMaxStringByteCount"/> takes the single-pass fast path; a tighter one falls back to counting the bytes first.
-    /// </summary>
-    public static bool TryWriteString(Span<byte> destination, string? value, out int bytesWritten)
-    {
-        if (value == null)
-        {
-            return TryWriteNil(destination, out bytesWritten);
-        }
-        // fast path: with worst-case room the single-pass speculative writer (the same code behind buffer.WriteString)
-        // runs instead of the two-pass exact-count fallback. The bound is checked against the actual span,
-        // and value is read once as a parameter, so a caller-side stale size can only send us down the slow path,
-        // never past the end of destination.
-        int length = value.Length;
-        if (length <= MaxWorstCaseStringLength && destination.Length >= length * 3 + 5)
-        {
-            bytesWritten = UnsafeWriteString(ref MemoryMarshal.GetReference(destination), value);
-            return true;
-        }
-        // a destination holds at most int.MaxValue bytes, a string of more than that many characters' worth of UTF-8
-        // never fits (and GetByteCount throws ArgumentException when the count overflows int)
-        if (length > destination.Length)
-        {
-            bytesWritten = 0;
-            return false;
-        }
-        int byteCount;
-        if (length <= MaxWorstCaseStringLength)
-        {
-            byteCount = Encoding.UTF8.GetByteCount(value);
-        }
-        else
-        {
-            try
-            {
-                byteCount = Encoding.UTF8.GetByteCount(value);
-            }
-            catch (ArgumentException)
-            {
-                // more than int.MaxValue bytes of UTF-8: no span is that long
-                bytesWritten = 0;
-                return false;
-            }
-        }
-        int headerSize = byteCount <= MessagePackRange.MaxFixStringLength ? 1 : byteCount <= byte.MaxValue ? 2 : byteCount <= ushort.MaxValue ? 3 : 5;
-        // subtraction form so headerSize + byteCount can't overflow int
-        if (destination.Length - headerSize >= byteCount)
-        {
-            TryWriteStringHeader(destination, byteCount, out _);
-            // GetByteCount (replacement fallback) and FromUtf16 (replace: true)
-            // agree on U+FFFD for invalid surrogates, so the exact-size span is always filled exactly
-            Utf8.FromUtf16(value, destination.Slice(headerSize, byteCount), out _, out _);
-            bytesWritten = headerSize + byteCount;
-            return true;
-        }
-        bytesWritten = 0;
-        return false;
-    }
-
-    /// <summary>
-    /// Writes a str from already-encoded UTF-8 bytes. Requires only the encoded size (header + utf8Value.Length bytes).
-    /// utf8Value may overlap destination, so a payload already sitting at the start of the buffer can be wrapped in place.
-    /// </summary>
-    public static bool TryWriteString(Span<byte> destination, ReadOnlySpan<byte> utf8Value, out int bytesWritten)
-    {
-        int byteCount = utf8Value.Length;
-        int headerSize = byteCount <= MessagePackRange.MaxFixStringLength ? 1 : byteCount <= byte.MaxValue ? 2 : byteCount <= ushort.MaxValue ? 3 : 5;
-        // subtraction form so headerSize + byteCount can't overflow int
-        if (destination.Length - headerSize >= byteCount)
-        {
-            // payload before header, see TryWriteBinary: overlap-safe at no cost in this layer
-            utf8Value.CopyTo(destination.Slice(headerSize));
-            TryWriteStringHeader(destination, byteCount, out _);
-            bytesWritten = headerSize + byteCount;
             return true;
         }
         bytesWritten = 0;
