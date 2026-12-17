@@ -1,9 +1,13 @@
 name: Issue
-description: Before posting an issue, please ask a high-capability AI model about it first.
+description: Before posting an issue, please check it with a frontier AI model first.
 body:
-  - type: markdown
+  - type: checkboxes
+    id: verified
     attributes:
-      value: Before posting an issue, please ask a high-capability AI model about it first.
+      label: Before posting
+      options:
+        - label: "I have checked and verified this with a frontier model (e.g. GPT Astra, Claude Fable) at high effort."
+          required: true
   - type: textarea
     id: description
     attributes:
