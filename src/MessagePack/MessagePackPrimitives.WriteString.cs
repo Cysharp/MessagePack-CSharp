@@ -1,3 +1,8 @@
+using System.Numerics;
+#if NET8_0_OR_GREATER
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+#endif
 using System.Text;
 using System.Text.Unicode;
 
@@ -162,6 +167,9 @@ public static partial class MessagePackPrimitives
                 byteCount = Encoding.UTF8.GetBytes(chars, length, bytes, 3 * length);
             }
         }
+#elif NET8_0_OR_GREATER
+        // the ASCII in front is narrowed here, without a call; the transcoder has what follows it (WriteUtf8 below)
+        int byteCount = WriteUtf8(value, ref Unsafe.Add(ref destination, headerSize));
 #else
         Utf8.FromUtf16(value, MemoryMarshal.CreateSpan(ref Unsafe.Add(ref destination, headerSize), 3 * length), out _, out int byteCount);
 #endif
@@ -261,4 +269,124 @@ public static partial class MessagePackPrimitives
 #endif
         return headerSize + utf8Value.Length;
     }
+
+#if NET8_0_OR_GREATER
+    // The body of a str: the chars of a string as UTF-8.
+    //
+    // Most strings are ASCII and short, and for those the call of the transcoder (Utf8.FromUtf16) and its way in cost
+    // more than the bytes do. So the ASCII in front of a string is narrowed here, inside UnsafeWriteString and without
+    // a call, which for a string that is ASCII is all there is to do. The transcoder gets what follows the first char
+    // that is not ASCII. A string of fewer than 8 chars, a string that begins with a char that is not ASCII, and every
+    // target but x64 take the transcoder alone, as if this were not here, so they pay nothing for it.
+    //
+    // The bytes are the transcoder's for every input: ASCII is one byte a char either way, and everything else is the
+    // transcoder's own. No byte is stored that the transcoder would not store.
+
+    // the fewest chars NarrowAsciiHead takes (its smallest step is two loads of eight)
+    const int AsciiHeadMinimumChars = 8;
+
+    // the most chars narrowed in place; longer strings go to the runtime's routine (NarrowLongAsciiHead)
+    const int AsciiHeadInlineChars = 64;
+
+    /// <summary>
+    /// Writes <paramref name="value"/> as UTF-8 at <paramref name="destination"/>, where 3 bytes for each char are
+    /// writable, and returns the bytes written.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static int WriteUtf8(string value, ref byte destination)
+    {
+        int length = value.Length;
+        if (length >= AsciiHeadMinimumChars && Sse2.IsSupported)
+        {
+            ref var chars = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(value.AsSpan()));
+            if (chars < 0x80)
+            {
+                int head = length <= AsciiHeadInlineChars
+                    ? (int)NarrowAsciiHead(ref chars, ref destination, length)
+                    : NarrowLongAsciiHead(value, ref destination);
+                return head == length ? head : head + WriteUtf8Rest(value, ref destination, head);
+            }
+        }
+
+        // a short string, or one that begins with a char that is not ASCII: the transcoder alone
+        Utf8.FromUtf16(value, MemoryMarshal.CreateSpan(ref destination, 3 * length), out _, out int byteCount);
+        return byteCount;
+    }
+
+    // What follows the ASCII head. Out of line, because it is the rare case: inline, its start that varies would be
+    // bookkeeping in UnsafeWriteString for the strings that never get here.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int WriteUtf8Rest(string value, ref byte destination, int start)
+    {
+        Utf8.FromUtf16(value.AsSpan(start), MemoryMarshal.CreateSpan(ref Unsafe.Add(ref destination, start), 3 * (value.Length - start)), out _, out int byteCount);
+        return byteCount;
+    }
+
+    // More than 64 chars: the runtime's routine, which has wider vectors. Out of line, so that its span and the count
+    // it hands out by reference are not slots in UnsafeWriteString's frame, cleared on entry for every string.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int NarrowLongAsciiHead(string value, ref byte destination)
+    {
+        Ascii.FromUtf16(value, MemoryMarshal.CreateSpan(ref destination, value.Length), out int narrowed);
+        return narrowed;
+    }
+
+    // Narrows the chars in front of the first that is not ASCII and returns how many they are. 8 chars or more, and
+    // as many bytes writable at the destination; no byte behind those is stored.
+    // Sixteen chars at a time, the last sixteen placed at the end of the text (over the ones before), so there is no
+    // tail to finish char by char. Of the sixteen that hold the first char that is not ASCII all sixteen bytes are
+    // stored; those from that char on are overwritten by the transcoder, which has a byte or more for each of them.
+    // Inlined into UnsafeWriteString: it needs no call and no register saved.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static nint NarrowAsciiHead(ref ushort chars, ref byte destination, nint length)
+    {
+        var notAscii = Vector128.Create((ushort)0xFF80);
+        Vector128<ushort> first;
+        Vector128<ushort> second;
+        nint at = 0;
+        if (length < 16)
+        {
+            // 8 to 15 chars: the first eight and the last eight, which overlap
+            first = Vector128.LoadUnsafe(ref chars);
+            second = Vector128.LoadUnsafe(ref chars, (nuint)(length - 8));
+            if (((first | second) & notAscii) == Vector128<ushort>.Zero)
+            {
+                Unsafe.WriteUnaligned(ref destination, Sse2.PackUnsignedSaturate(first.AsInt16(), first.AsInt16()).AsUInt64().ToScalar());
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, length - 8), Sse2.PackUnsignedSaturate(second.AsInt16(), second.AsInt16()).AsUInt64().ToScalar());
+                return length;
+            }
+            Unsafe.WriteUnaligned(ref destination, Sse2.PackUnsignedSaturate(first.AsInt16(), first.AsInt16()).AsUInt64().ToScalar());
+            var inFirst = (uint)Sse2.MoveMask(Vector128.Equals(first & notAscii, Vector128<ushort>.Zero).AsByte()) ^ 0xFFFF;
+            if (inFirst != 0)
+            {
+                return BitOperations.TrailingZeroCount(inFirst) >> 1;
+            }
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, length - 8), Sse2.PackUnsignedSaturate(second.AsInt16(), second.AsInt16()).AsUInt64().ToScalar());
+            var inSecond = (uint)Sse2.MoveMask(Vector128.Equals(second & notAscii, Vector128<ushort>.Zero).AsByte()) ^ 0xFFFF;
+            return length - 8 + (BitOperations.TrailingZeroCount(inSecond) >> 1);
+        }
+        while (true)
+        {
+            first = Vector128.LoadUnsafe(ref chars, (nuint)at);
+            second = Vector128.LoadUnsafe(ref chars, (nuint)at + 8);
+            Sse2.PackUnsignedSaturate(first.AsInt16(), second.AsInt16()).StoreUnsafe(ref destination, (nuint)at);
+            if (((first | second) & notAscii) != Vector128<ushort>.Zero)
+            {
+                break;
+            }
+            at += 16;
+            if (at == length)
+            {
+                return length;
+            }
+            if (length - at < 16)
+            {
+                at = length - 16; // the last sixteen once more: those in front of them are ASCII and stored again as they are
+            }
+        }
+        var ascii = (uint)Sse2.MoveMask(Vector128.Equals(first & notAscii, Vector128<ushort>.Zero).AsByte())
+            | ((uint)Sse2.MoveMask(Vector128.Equals(second & notAscii, Vector128<ushort>.Zero).AsByte()) << 16);
+        return at + (BitOperations.TrailingZeroCount(~ascii) >> 1);
+    }
+#endif
 }
