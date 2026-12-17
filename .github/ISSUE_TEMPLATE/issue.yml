@@ -1,0 +1,12 @@
+name: Issue
+description: Before posting an issue, please ask a high-capability AI model about it first.
+body:
+  - type: markdown
+    attributes:
+      value: Before posting an issue, please ask a high-capability AI model about it first.
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+    validations:
+      required: true
