@@ -53,6 +53,15 @@ public sealed class DictionaryFormatter<TWriteBuffer, TReadBuffer, TKey, TValue>
 
         buffer.WriteMapHeader(value.Count);
 
+#if NET9_0_OR_GREATER
+        if (StringCollectionLoops<TWriteBuffer, TReadBuffer>.IsBuiltInString(kf) && StringCollectionLoops<TWriteBuffer, TReadBuffer>.IsBuiltInValue(vf))
+        {
+            StringCollectionLoops<TWriteBuffer, TReadBuffer>.WriteStringKeyedEntries(ref buffer, Unsafe.As<Dictionary<string, TValue>>(value)); // see StringCollectionLoops
+            state.Exit();
+            return;
+        }
+#endif
+
         foreach (var kv in value)
         {
             kf.Serialize(ref buffer, ref state, kv.Key);
@@ -98,6 +107,13 @@ public sealed class DictionaryFormatter<TWriteBuffer, TReadBuffer, TKey, TValue>
         // JSON RFC 8259: "names SHOULD be unique", MsgPack Spec: "keys SHOULD be unique"
         // so a duplicate is a bug or an attacker desynchronizing validators.
 #if NET9_0_OR_GREATER
+        if (StringCollectionLoops<TWriteBuffer, TReadBuffer>.IsBuiltInString(kf) && StringCollectionLoops<TWriteBuffer, TReadBuffer>.IsBuiltInValue(vf))
+        {
+            StringCollectionLoops<TWriteBuffer, TReadBuffer>.ReadStringKeyedEntries(ref buffer, Unsafe.As<Dictionary<string, TValue>>(result), count); // see StringCollectionLoops
+            value = result;
+            state.Exit();
+            return;
+        }
         for (int i = 0; i < count; i++)
         {
             TKey k = default!;
