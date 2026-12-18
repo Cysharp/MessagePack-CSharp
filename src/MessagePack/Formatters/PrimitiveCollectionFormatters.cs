@@ -33,7 +33,7 @@ internal sealed class PrimitiveArrayFormatter<TWriteBuffer, TReadBuffer, T, TCod
             return;
         }
         buffer.WriteArrayHeader(value.Length);
-        default(TCodec).WriteElements(ref buffer, value);
+        default(TCodec).WriteRun(ref buffer, value);
     }
 
     public void Deserialize(ref TReadBuffer buffer, ref DeserializeState state, ref T[]? value)
@@ -55,7 +55,7 @@ internal sealed class PrimitiveArrayFormatter<TWriteBuffer, TReadBuffer, T, TCod
         // Populate contract: reuse the incoming array only on an exact length match;
         // a fresh array may be uninitialized because the codec writes every element
         var result = (value != null && value.Length == count) ? value : GC.AllocateUninitializedArray<T>(count);
-        default(TCodec).ReadElements(ref buffer, result);
+        default(TCodec).ReadRun(ref buffer, result);
         value = result;
     }
 }
@@ -91,7 +91,7 @@ internal sealed class PrimitiveListFormatter<TWriteBuffer, TReadBuffer, T, TCode
         }
         var span = CollectionsMarshal.AsSpan(value);
         buffer.WriteArrayHeader(span.Length);
-        default(TCodec).WriteElements(ref buffer, span);
+        default(TCodec).WriteRun(ref buffer, span);
     }
 
     public void Deserialize(ref TReadBuffer buffer, ref DeserializeState state, ref List<T>? value)
@@ -114,7 +114,7 @@ internal sealed class PrimitiveListFormatter<TWriteBuffer, TReadBuffer, T, TCode
         {
             ListPopulate.SetCount(result, count);
         }
-        default(TCodec).ReadElements(ref buffer, CollectionsMarshal.AsSpan(result));
+        default(TCodec).ReadRun(ref buffer, CollectionsMarshal.AsSpan(result));
         value = result;
     }
 }
@@ -163,7 +163,7 @@ internal sealed class PrimitiveMemoryFormatter<TWriteBuffer, TReadBuffer, T, TCo
         // Memory has no null: default serializes as an empty array, never nil
         var span = value.Span;
         buffer.WriteArrayHeader(span.Length);
-        default(TCodec).WriteElements(ref buffer, span);
+        default(TCodec).WriteRun(ref buffer, span);
     }
 
     public void Deserialize(ref TReadBuffer buffer, ref DeserializeState state, ref Memory<T> value)
@@ -180,7 +180,7 @@ internal sealed class PrimitiveMemoryFormatter<TWriteBuffer, TReadBuffer, T, TCo
         // MemoryManager) — the ArrayFormatter populate rule applied to a view
         var result = value.Length == count ? value : GC.AllocateUninitializedArray<T>(count);
         var span = result.Span;
-        default(TCodec).ReadElements(ref buffer, span);
+        default(TCodec).ReadRun(ref buffer, span);
         value = result;
     }
 }
@@ -208,7 +208,7 @@ internal sealed class PrimitiveReadOnlyMemoryFormatter<TWriteBuffer, TReadBuffer
     {
         var span = value.Span;
         buffer.WriteArrayHeader(span.Length);
-        default(TCodec).WriteElements(ref buffer, span);
+        default(TCodec).WriteRun(ref buffer, span);
     }
 
     public void Deserialize(ref TReadBuffer buffer, ref DeserializeState state, ref ReadOnlyMemory<T> value)
@@ -223,7 +223,7 @@ internal sealed class PrimitiveReadOnlyMemoryFormatter<TWriteBuffer, TReadBuffer
 
         // read-only view: no write-through possible, always a fresh backing array
         var array = GC.AllocateUninitializedArray<T>(count); // the codec writes every element
-        default(TCodec).ReadElements(ref buffer, array);
+        default(TCodec).ReadRun(ref buffer, array);
         value = array;
     }
 }
@@ -259,7 +259,7 @@ internal sealed class PrimitiveImmutableArrayFormatter<TWriteBuffer, TReadBuffer
 
         var span = value.AsSpan();
         buffer.WriteArrayHeader(span.Length);
-        default(TCodec).WriteElements(ref buffer, span);
+        default(TCodec).WriteRun(ref buffer, span);
     }
 
     public void Deserialize(ref TReadBuffer buffer, ref DeserializeState state, ref ImmutableArray<T> value)
@@ -278,7 +278,7 @@ internal sealed class PrimitiveImmutableArrayFormatter<TWriteBuffer, TReadBuffer
         }
 
         var array = GC.AllocateUninitializedArray<T>(count); // the codec writes every element
-        default(TCodec).ReadElements(ref buffer, array);
+        default(TCodec).ReadRun(ref buffer, array);
 #if NET9_0_OR_GREATER
         value = System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsImmutableArray(array); // zero-copy: array never escapes
 #else
@@ -316,7 +316,7 @@ internal sealed class PrimitiveArraySegmentFormatter<TWriteBuffer, TReadBuffer, 
         }
         var span = value.AsSpan();
         buffer.WriteArrayHeader(span.Length);
-        default(TCodec).WriteElements(ref buffer, span);
+        default(TCodec).WriteRun(ref buffer, span);
     }
 
     public void Deserialize(ref TReadBuffer buffer, ref DeserializeState state, ref ArraySegment<T> value)
@@ -344,7 +344,7 @@ internal sealed class PrimitiveArraySegmentFormatter<TWriteBuffer, TReadBuffer, 
             offset = 0;
         }
         var span = array.AsSpan(offset, count);
-        default(TCodec).ReadElements(ref buffer, span);
+        default(TCodec).ReadRun(ref buffer, span);
         value = new ArraySegment<T>(array, offset, count);
     }
 }
