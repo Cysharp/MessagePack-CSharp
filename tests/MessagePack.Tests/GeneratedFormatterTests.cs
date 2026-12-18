@@ -251,6 +251,82 @@ public class GeneratedFormatterTests
     }
 
     [Fact]
+    public void StringKey_SharedReads_DescendToTheReadThatTellsThemApart()
+    {
+        AssertBytesAndRoundtrip(new GenKeyDescentPoco
+        {
+            BillingLine1 = 1,
+            BillingLine2 = 2,
+            BillingLineZ = 3,
+            ShippingLine1 = 4,
+            SupplierLine1 = 5,
+            Slot01 = 6,
+            Slot02 = 7,
+            Slot11 = 8,
+            Property000 = 9,
+            Property001 = 10,
+            Property002 = 11,
+            Property010 = 12,
+            Property011 = 13,
+            Property100 = 14,
+        });
+        AssertBytesAndRoundtrip(new GenKeyDescentPoco());
+    }
+
+    // each near-miss follows a member through every read but one, and that one sits at a different depth each time:
+    // a level that matched without comparing would bind it to the member (a duplicate-key throw or a clobbered value)
+    [Fact]
+    public void StringKey_SharedReads_NearMissKeysAreSkippedAtEveryDepth()
+    {
+        var newer = new GenKeyDescentPocoV2
+        {
+            BillingLine1 = 1,
+            MissAtLastRead = -1,
+            BillingLine2 = 2,
+            MissAtThirdRead = -2,
+            BillingLineZ = 3,
+            MissAtSecondRead = -3,
+            ShippingLine1 = 4,
+            MissAtFirstRead = -4,
+            SupplierLine1 = 5,
+            MissInFoldLast = -5,
+            MissInFoldFirst = -6,
+            MissInInnerFold = -7,
+            Slot01 = 6,
+            Slot03 = -8,
+            Slot02 = 7,
+            Slot21 = -9,
+            Slot11 = 8,
+            Property000 = 9,
+            Property003 = -10,
+            Property001 = 10,
+            Property020 = -11,
+            Property002 = 11,
+            Property010 = 12,
+            Property200 = -12,
+            Property011 = 13,
+            Property100 = 14,
+        };
+        var bytes = Oracle.Serialize(newer);
+
+        var older = V4.Deserialize<GenKeyDescentPoco>(bytes)!;
+        Assert.Equal(1, older.BillingLine1);
+        Assert.Equal(2, older.BillingLine2);
+        Assert.Equal(3, older.BillingLineZ);
+        Assert.Equal(4, older.ShippingLine1);
+        Assert.Equal(5, older.SupplierLine1);
+        Assert.Equal(6, older.Slot01);
+        Assert.Equal(7, older.Slot02);
+        Assert.Equal(8, older.Slot11);
+        Assert.Equal(9, older.Property000);
+        Assert.Equal(10, older.Property001);
+        Assert.Equal(11, older.Property002);
+        Assert.Equal(12, older.Property010);
+        Assert.Equal(13, older.Property011);
+        Assert.Equal(14, older.Property100);
+    }
+
+    [Fact]
     public void Nested_FormatterFieldsResolveThroughDefaultChain()
     {
         var value = new GenNestedPoco
@@ -544,8 +620,8 @@ public class GenKeyBucketPocoV2
 
 // every key needs two or more reads after the bucket dispatch, so its compare is the XOR-OR fold, at each read width:
 // ushort (abc: [0,2) [1,3)), uint (email: [0,4) [1,5); address: [0,4) [3,7)), and ulong inside a shared bucket, both
-// with distinct first chunks (21 bytes: [0,8) [8,16) [13,21)) and with a shared first chunk that leaves two folded
-// compares in one case (20 bytes: [0,8) [8,16) [12,20))
+// with distinct first chunks (21 bytes: [0,8) [8,16) [13,21)), whose two remaining reads fold, and with two shared
+// reads ahead of the one that parts the members (20 bytes: [0,8) [8,16) [12,20))
 [V3::MessagePack.MessagePackObject]
 public class GenKeyFoldPoco
 {
@@ -559,8 +635,8 @@ public class GenKeyFoldPoco
 }
 
 // the newer-writer twin: each extra key matches a GenKeyFoldPoco member in every read but one, the first or the last
-// term of that member's fold (the 3/5/7-byte keys fold all their reads; the 20/21-byte ones fold the two reads after
-// the first-chunk switch)
+// term of that member's compare (the 3/5/7-byte keys fold all their reads; the 21-byte ones fold the two reads after
+// the first-chunk switch; the 20-byte ones miss at the second or the third read of the descent)
 [V3::MessagePack.MessagePackObject]
 public class GenKeyFoldPocoV2
 {
@@ -581,6 +657,63 @@ public class GenKeyFoldPocoV2
     [V3::MessagePack.Key("shippingAddressLine3")] public int ShippingLine3 { get; set; }
     [V3::MessagePack.Key("shippingAdXressLine1")] public int ShippingMiddle { get; set; }
     [V3::MessagePack.Key("shippingAddressLine2")] public int ShippingLine2 { get; set; }
+}
+
+// members of one length that share reads, so the match has to descend to the read that tells them apart:
+// 27 bytes, [0,8) [8,16) [16,24) [19,27): five members that part at the last, the third, the second and the first read;
+// 6 bytes, [0,4) [2,6): three members behind one first read;
+// 11 bytes, [0,8) [3,11): six members behind one first read
+[V3::MessagePack.MessagePackObject]
+public class GenKeyDescentPoco
+{
+    [V3::MessagePack.Key("customerBillingAddressLine1")] public int BillingLine1 { get; set; }
+    [V3::MessagePack.Key("customerBillingAddressLine2")] public int BillingLine2 { get; set; }
+    [V3::MessagePack.Key("customerBillingAddrezzLine1")] public int BillingLineZ { get; set; }
+    [V3::MessagePack.Key("customerShippinAddressLine1")] public int ShippingLine1 { get; set; }
+    [V3::MessagePack.Key("supplierBillingAddressLine1")] public int SupplierLine1 { get; set; }
+    [V3::MessagePack.Key("slot01")] public int Slot01 { get; set; }
+    [V3::MessagePack.Key("slot02")] public int Slot02 { get; set; }
+    [V3::MessagePack.Key("slot11")] public int Slot11 { get; set; }
+    [V3::MessagePack.Key("Property000")] public int Property000 { get; set; }
+    [V3::MessagePack.Key("Property001")] public int Property001 { get; set; }
+    [V3::MessagePack.Key("Property002")] public int Property002 { get; set; }
+    [V3::MessagePack.Key("Property010")] public int Property010 { get; set; }
+    [V3::MessagePack.Key("Property011")] public int Property011 { get; set; }
+    [V3::MessagePack.Key("Property100")] public int Property100 { get; set; }
+}
+
+// the newer-writer twin: each extra key equals a GenKeyDescentPoco member in every read but one. Of the 27-byte
+// ones, four miss where members part (the last, the third, the second, the first read) and three miss inside the
+// single compare that closes a branch with one member left (supplier..., customerShippin...)
+[V3::MessagePack.MessagePackObject]
+public class GenKeyDescentPocoV2
+{
+    [V3::MessagePack.Key("customerBillingAddressLine1")] public int BillingLine1 { get; set; }
+    [V3::MessagePack.Key("customerBillingAddressLine3")] public int MissAtLastRead { get; set; }
+    [V3::MessagePack.Key("customerBillingAddressLine2")] public int BillingLine2 { get; set; }
+    [V3::MessagePack.Key("customerBillingAddresZLine1")] public int MissAtThirdRead { get; set; }
+    [V3::MessagePack.Key("customerBillingAddrezzLine1")] public int BillingLineZ { get; set; }
+    [V3::MessagePack.Key("customerBillinXAddressLine1")] public int MissAtSecondRead { get; set; }
+    [V3::MessagePack.Key("customerShippinAddressLine1")] public int ShippingLine1 { get; set; }
+    [V3::MessagePack.Key("xustomerBillingAddressLine1")] public int MissAtFirstRead { get; set; }
+    [V3::MessagePack.Key("supplierBillingAddressLine1")] public int SupplierLine1 { get; set; }
+    [V3::MessagePack.Key("supplierBillingAddressLine2")] public int MissInFoldLast { get; set; }
+    [V3::MessagePack.Key("supplierBillinXAddressLine1")] public int MissInFoldFirst { get; set; }
+    [V3::MessagePack.Key("customerShippinAddressLine9")] public int MissInInnerFold { get; set; }
+    [V3::MessagePack.Key("slot01")] public int Slot01 { get; set; }
+    [V3::MessagePack.Key("slot03")] public int Slot03 { get; set; }
+    [V3::MessagePack.Key("slot02")] public int Slot02 { get; set; }
+    [V3::MessagePack.Key("slot21")] public int Slot21 { get; set; }
+    [V3::MessagePack.Key("slot11")] public int Slot11 { get; set; }
+    [V3::MessagePack.Key("Property000")] public int Property000 { get; set; }
+    [V3::MessagePack.Key("Property003")] public int Property003 { get; set; }
+    [V3::MessagePack.Key("Property001")] public int Property001 { get; set; }
+    [V3::MessagePack.Key("Property020")] public int Property020 { get; set; }
+    [V3::MessagePack.Key("Property002")] public int Property002 { get; set; }
+    [V3::MessagePack.Key("Property010")] public int Property010 { get; set; }
+    [V3::MessagePack.Key("Property200")] public int Property200 { get; set; }
+    [V3::MessagePack.Key("Property011")] public int Property011 { get; set; }
+    [V3::MessagePack.Key("Property100")] public int Property100 { get; set; }
 }
 
 [V3::MessagePack.MessagePackObject]
