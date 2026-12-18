@@ -1501,59 +1501,56 @@ static class ObjectEmitter
     static void EmitLengthBucket(CodeWriter writer, (MemberModel Member, int Index, byte[] Utf8)[] bucket, int length, bool wideMemberTable, Action<CodeWriter, MemberModel> emitMemberRead)
     {
         var reads = PlanKeyReads(length);
-
-        if (bucket.Length == 1)
+        if (reads.Count == 0)
         {
-            var (member, index, utf8) = bucket[0];
-            if (reads.Count == 0)
+            // the empty key: the length alone identifies it, the leaf's continue ends the case
+            var (member, index, _) = bucket[0];
+            EmitKeyLeaf(writer, member, index, wideMemberTable, emitMemberRead);
+            return;
+        }
+        EmitKeyDescent(writer, bucket, reads, 0, wideMemberTable, emitMemberRead);
+        writer.Line("break;");
+    }
+
+    // The members that agree with the key on every read before readIndex. While several remain, the next read picks
+    // among them with a switch and the match descends one read at a time, so a key costs a search at each read however
+    // many members share its length and its leading bytes. Once one member remains, its remaining reads are a single
+    // compare. A matched leaf continues the key loop; every miss falls out of the emitted statement.
+    static void EmitKeyDescent(CodeWriter writer, (MemberModel Member, int Index, byte[] Utf8)[] candidates, List<(int Offset, int Width)> reads, int readIndex, bool wideMemberTable, Action<CodeWriter, MemberModel> emitMemberRead)
+    {
+        if (candidates.Length == 1)
+        {
+            var (member, index, utf8) = candidates[0];
+            using (writer.Block($"if ({KeyCondition(utf8, reads, readIndex)}) // \"{Escape(member.StringKey)}\""))
             {
-                // the empty key: the length alone identifies it, the leaf's continue ends the case
-                EmitKeyLeaf(writer, member, index, wideMemberTable, emitMemberRead);
-                return;
-            }
-            using (writer.Block($"if ({KeyCondition(utf8, reads, 0)}) // \"{Escape(member.StringKey)}\""))
-            {
                 EmitKeyLeaf(writer, member, index, wideMemberTable, emitMemberRead);
             }
-            writer.Line("break;");
             return;
         }
 
-        // several members share this length: discriminate on the first chunk, compare the rest inside
-        var (offset0, width0) = reads[0];
-        using (writer.Block($"switch ({KeyReadExpr(offset0, width0)})"))
+        var (offset, width) = reads[readIndex];
+        using (writer.Block($"switch ({KeyReadExpr(offset, width)})"))
         {
-            foreach (var group in bucket.GroupBy(e => KeyConst(e.Utf8, offset0, width0)))
+            foreach (var group in candidates.GroupBy(e => KeyConst(e.Utf8, offset, width)))
             {
-                writer.Line($"case {KeyConstLiteral(group.Key, width0)}:");
+                writer.Line($"case {KeyConstLiteral(group.Key, width)}:");
                 writer.Indent();
-                var closed = false;
-                foreach (var (member, index, utf8) in group)
+                if (readIndex == reads.Count - 1)
                 {
-                    if (reads.Count == 1)
-                    {
-                        // one full-width read is the whole key: distinct members cannot share it,
-                        // the leaf's continue ends the case
-                        writer.Line($"// \"{Escape(member.StringKey)}\"");
-                        EmitKeyLeaf(writer, member, index, wideMemberTable, emitMemberRead);
-                        closed = true;
-                    }
-                    else
-                    {
-                        using (writer.Block($"if ({KeyCondition(utf8, reads, 1)}) // \"{Escape(member.StringKey)}\""))
-                        {
-                            EmitKeyLeaf(writer, member, index, wideMemberTable, emitMemberRead);
-                        }
-                    }
+                    // the reads cover the whole key and every one of them has matched: distinct members cannot share
+                    // the last one, the leaf's continue ends the case
+                    var (member, index, _) = group.First();
+                    writer.Line($"// \"{Escape(member.StringKey)}\"");
+                    EmitKeyLeaf(writer, member, index, wideMemberTable, emitMemberRead);
                 }
-                if (!closed)
+                else
                 {
+                    EmitKeyDescent(writer, [.. group], reads, readIndex + 1, wideMemberTable, emitMemberRead);
                     writer.Line("break;");
                 }
                 writer.Unindent();
             }
         }
-        writer.Line("break;");
     }
 
     static void EmitKeyLeaf(CodeWriter writer, MemberModel member, int memberIndex, bool wideMemberTable, Action<CodeWriter, MemberModel> emitMemberRead)

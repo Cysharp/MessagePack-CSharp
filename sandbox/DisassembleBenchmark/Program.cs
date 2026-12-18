@@ -38,6 +38,7 @@ if (args.Contains("--verify"))
     ok &= VerifyMapKeyMatch();
     ok &= VerifyMapKeyCompareFold();
     ok &= VerifyMapKeyEmitShape();
+    ok &= VerifyMapKeySet();
     ok &= VerifyArrayDeserializeShape();
     ok &= VerifyCursorReadProbe();
     ok &= VerifyConstructionMapDeserialize();
@@ -750,6 +751,20 @@ static bool VerifyMapKeyMatch()
 
 // the && chain and XOR-OR fold matchers must agree with the string oracle on adversarial keys (truncations, NUL
 // paddings, every single-byte flip, extensions) for both key sets, and on every generated distribution
+static bool VerifyMapKeySet()
+{
+    try
+    {
+        MapKeySetBenchmark.VerifyCandidates();
+        return true;
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"NG MapKeySet: {ex.Message}");
+        return false;
+    }
+}
+
 static bool VerifyMapKeyCompareFold()
 {
     try
