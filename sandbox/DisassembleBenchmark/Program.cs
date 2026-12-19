@@ -107,6 +107,13 @@ if (args.Contains("--ascii-string-ab"))
     return 0;
 }
 
+// 16 strings as a string[] through MessagePackSerializer, on both sides of every str header boundary (StringShapeEndToEnd)
+if (args.Contains("--string-shapes"))
+{
+    StringShapeEndToEnd.Run(args);
+    return 0;
+}
+
 // StringCollectionLoopBenchmark's rows in one process, in turn (see InProcessComparison)
 if (args.Contains("--stringloop-ab"))
 {
