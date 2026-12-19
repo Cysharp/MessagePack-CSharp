@@ -217,12 +217,16 @@ public class MessagePackKnownTypeAttribute : Attribute
 // A type-level annotation is compiled by the source generator into the generated factory's registration and has no
 // runtime tier (a v3-compiled formatter is bound to v3's writer/reader and could not run here anyway), so an annotated
 // type whose assembly was built without the generator fails with a targeted message at the reflection tier.
-// MsgPack105 validates the type at compile time, MsgPack014 rejects open or inaccessible types.
+// MsgPack105 validates the type at compile time, MsgPack014 reports the types no registration can be generated for
+// (inaccessible, file-local, nested in a generic type). A generic type is registered by its definition.
 
 /// <summary>
 /// Overrides the formatter used for the annotated type or member.
 /// Point it at a <see cref="MessagePackFormatterFactory"/>, whose constructor receives <see cref="Arguments"/>,
 /// or at a formatter type left open over the buffer pair, such as <c>typeof(MyFormatter&lt;,&gt;)</c>.
+/// On a generic type the factory is asked for every instantiation, and a formatter is left open over the type's own type
+/// parameters as well, after the buffer pair: <c>typeof(BoxFormatter&lt;,,&gt;)</c> for <c>Box&lt;T&gt;</c>, where
+/// <c>BoxFormatter&lt;TWriteBuffer, TReadBuffer, T&gt;</c> implements the formatter of <c>Box&lt;T&gt;</c>.
 /// A type-level annotation requires the source generator. A member-level annotation is honored by the reflection formatters as well.
 /// </summary>
 /// <remarks>

@@ -115,13 +115,20 @@ public sealed class ReflectionFormatterFactory : GenericFormatterFactoryBase
         return false;
     }
 
-    // a type the object tiers claim as a whole ([MessagePackObject]/[DataContract], or a type-level [MessagePackFormatter]):
-    // GenericFormatterFactory's collection catch-all leaves such a type alone even when it implements a collection interface
+    // a type the object tiers claim as a whole ([MessagePackObject], a type-level [MessagePackFormatter], or [DataContract]
+    // on a type that is no collection): GenericFormatterFactory's collection catch-all leaves such a type alone even when
+    // it implements a collection interface.
+    // [DataContract] alone does not take a collection away from the catch-all (`[DataContract] class Tags : List<string>`):
+    // v3 wrote such a type as its elements (DynamicGenericResolver ran ahead of DynamicObjectResolver), and so does the
+    // generator's collection harvest (ObjectParser.SelectCollectionShape). Claimed as an object, a type without
+    // [DataMember] members was written as an empty array and read v3 data as an empty collection, without an error,
+    // and its format depended on whether the harvest had reached it. A [DataContract] collection the catch-all cannot
+    // construct still reaches the reflection tier, which serves it as the object (HasSerializableAnnotation).
     internal static bool HasObjectClaim(Type type) =>
-        HasSerializableAnnotation(type)
+        HasSerializableAnnotation(type, dataContractCounts: !typeof(System.Collections.IEnumerable).IsAssignableFrom(type))
         || AttributeFormatterActivator.FindAttribute(type.GetCustomAttributes(inherit: false), MessagePackAttributeNames.Formatter) is not null;
 
-    static bool HasSerializableAnnotation(Type type)
+    static bool HasSerializableAnnotation(Type type, bool dataContractCounts = true)
     {
         // Attribute data is enough here (no instantiation), and the attribute's own base chain is walked so derived
         // annotation types count. [DataContract] counts on the type itself, since the v3 dynamic resolvers honored it
@@ -135,7 +142,7 @@ public sealed class ReflectionFormatterFactory : GenericFormatterFactoryBase
                 for (var current = attribute.AttributeType; current is not null; current = current.BaseType)
                 {
                     if (current.FullName is MessagePackAttributeNames.MessagePackObject
-                        || (declaring == type && current.FullName is MessagePackAttributeNames.DataContract))
+                        || (dataContractCounts && declaring == type && current.FullName is MessagePackAttributeNames.DataContract))
                     {
                         return true;
                     }

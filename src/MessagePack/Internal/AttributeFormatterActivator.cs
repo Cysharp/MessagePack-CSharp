@@ -211,7 +211,12 @@ internal static class AttributeFormatterActivator
         {
             return V3AssemblyBoundFormatter(formatterType, subject, broken);
         }
-        return new($"[MessagePackFormatter] on '{subject}' names '{formatterType}', but no formatter is registered for the type: the type-level annotation is compiled by the MessagePack source generator, which did not run on the assembly declaring '{subject}' (or source generation was suppressed). Build that assembly with the generator, or compose '{formatterType}' into the factory chain explicitly.");
+        // a generic type is registered by its definition, so the registration can exist and still not serve this
+        // instantiation: its factory returned null for it, or its formatter cannot be closed over these type arguments
+        var instantiation = type.IsConstructedGenericType
+            ? $" If it did run, '{formatterType}' does not serve this instantiation: a factory returned null for it, or the formatter could not be closed over its type arguments."
+            : "";
+        return new($"[MessagePackFormatter] on '{subject}' names '{formatterType}', but no formatter is registered for the type: the type-level annotation is compiled by the MessagePack source generator, which did not run on the assembly declaring '{subject}' (or source generation was suppressed). Build that assembly with the generator, or compose '{formatterType}' into the factory chain explicitly.{instantiation}");
     }
 
     internal const string AttributeFullName = "MessagePack.MessagePackFormatterAttribute";

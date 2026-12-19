@@ -390,9 +390,10 @@ public sealed class GenericFormatterFactory : GenericFormatterFactoryBase
         // construct-from-intermediate formatters (which also serve struct collections). ExpandoObject structurally
         // matches the IDictionary<,> branch, but serving it would silently revive the deprecated quadratic-Add path,
         // so only the opt-in ExpandoObjectFormatterFactory serves it and the miss stays loud.
-        // A [MessagePackObject] (or [DataContract], or type-level [MessagePackFormatter]) type that happens to be a
-        // collection shape belongs to the object tiers: served here, its [Key] members would silently never be written
-        // (the generator registers such a type as an object; the reflection tier takes over when it did not).
+        // A [MessagePackObject] (or type-level [MessagePackFormatter]) type that happens to be a collection shape belongs
+        // to the object tiers: served here, its [Key] members would silently never be written (the generator registers
+        // such a type as an object; the reflection tier takes over when it did not). [DataContract] makes no such claim
+        // on a collection, see ReflectionFormatterFactory.HasObjectClaim.
         if (type != typeof(System.Dynamic.ExpandoObject) && !type.IsAbstract && !ReflectionFormatterFactory.HasObjectClaim(type))
         {
             var hasDefaultConstructor = !type.IsValueType && type.GetConstructor(Type.EmptyTypes) != null;

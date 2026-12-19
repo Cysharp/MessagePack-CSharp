@@ -32,9 +32,17 @@ static class FactoryEmitter
             .Select(static pair => pair.Union!)
             .OrderBy(static m => m.FullTypeName, StringComparer.Ordinal)
             .ToArray();
+        // a generic type's attribute registers by the definition and has no closed entry of its own: its instantiations
+        // arrive through the harvest, like a generated generic formatter's
         var orderedAttributes = attributeModels
+            .Where(static m => m.OpenTypeOf.Length == 0)
             .OrderBy(static m => m.FullTypeName, StringComparer.Ordinal)
             .ToArray();
+        var orderedOpenAttributes = attributeModels
+            .Where(static m => m.OpenTypeOf.Length > 0)
+            .OrderBy(static m => m.FullTypeName, StringComparer.Ordinal)
+            .ToArray();
+        var attributeByOpen = AttributesByOpenType(attributeModels);
         // harvested closed instantiations, joined against the open models that actually exist (a suppressed or invalid
         // definition never got a model, drop its harvest). The value is the open formatter reference, object and
         // generic-union models alike; NestedGenericFormatter for an AllowPrivate one, whose formatter is nested in the
@@ -59,7 +67,7 @@ static class FactoryEmitter
             .Concat(orderedUnions.SelectMany(static m => m.HarvestedGenerics))
             .GroupBy(static h => h.ClosedTypeName, StringComparer.Ordinal)
             .Select(static g => g.First())
-            .Where(h => genericByOpen.ContainsKey(h.OpenTypeOf))
+            .Where(h => genericByOpen.ContainsKey(h.OpenTypeOf) || attributeByOpen.ContainsKey(h.OpenTypeOf))
             .OrderBy(static h => h.ClosedTypeName, StringComparer.Ordinal)
             .ToArray();
 
@@ -138,7 +146,7 @@ static class FactoryEmitter
         }
         foreach (var instantiation in harvestedInstantiations)
         {
-            entries.Add((instantiation.TypeHash, [$"if (type == typeof({instantiation.ClosedTypeName})) return {ClosedFormatterConstruction(genericByOpen[instantiation.OpenTypeOf], instantiation)};"]));
+            entries.Add((instantiation.TypeHash, HarvestedInstantiationLines(instantiation, genericByOpen, attributeByOpen)));
         }
         foreach (var builtIn in harvestedBuiltIns)
         {
@@ -161,6 +169,13 @@ static class FactoryEmitter
                 if (model.Custom.FactoryNew is { } factoryNew)
                 {
                     writer.Line($"if (valueType == typeof({model.FullTypeName})) return ((global::MessagePack.MessagePackFormatterFactory){factoryNew}).CreateFormatter(writeBufferType, readBufferType, valueType);");
+                }
+            }
+            foreach (var instantiation in harvestedInstantiations)
+            {
+                if (attributeByOpen.TryGetValue(instantiation.OpenTypeOf, out var attribute) && attribute.Custom.FactoryNew is { } factoryNew)
+                {
+                    writer.Line($"if (valueType == typeof({instantiation.ClosedTypeName})) return ((global::MessagePack.MessagePackFormatterFactory){factoryNew}).CreateFormatter(writeBufferType, readBufferType, valueType);");
                 }
             }
         });
@@ -191,16 +206,36 @@ static class FactoryEmitter
                 }
                 // an open generic registers its open formatter definition: the registry closes instantiations the
                 // harvest never saw, at run time and only in the chains that allow dynamic code (SourceGenerated.cs)
+                // (a generic type whose type-level [MessagePackFormatter] decides is registered by that attribute, below)
                 foreach (var model in ordered)
                 {
-                    writer.Line(model.OpenFormatterTypeOf.Length == 0
-                        ? $"SourceGeneratedFormatterFactory.Instance.Register<{model.FullTypeName}>(GeneratedMessagePackFormatterFactory.Instance);"
-                        : $"SourceGeneratedFormatterFactory.Instance.RegisterOpenGeneric(typeof({model.OpenTypeOf}), typeof({model.OpenFormatterTypeOf}));");
+                    if (model.OpenFormatterTypeOf.Length == 0)
+                    {
+                        writer.Line($"SourceGeneratedFormatterFactory.Instance.Register<{model.FullTypeName}>(GeneratedMessagePackFormatterFactory.Instance);");
+                    }
+                    else if (!attributeByOpen.ContainsKey(model.OpenTypeOf))
+                    {
+                        writer.Line($"SourceGeneratedFormatterFactory.Instance.RegisterOpenGeneric(typeof({model.OpenTypeOf}), typeof({model.OpenFormatterTypeOf}));");
+                    }
                 }
                 foreach (var model in orderedUnions)
                 {
-                    writer.Line(model.OpenFormatterTypeOf.Length == 0
-                        ? $"SourceGeneratedFormatterFactory.Instance.Register<{model.FullTypeName}>(GeneratedMessagePackFormatterFactory.Instance);"
+                    if (model.OpenFormatterTypeOf.Length == 0)
+                    {
+                        writer.Line($"SourceGeneratedFormatterFactory.Instance.Register<{model.FullTypeName}>(GeneratedMessagePackFormatterFactory.Instance);");
+                    }
+                    else if (!attributeByOpen.ContainsKey(model.OpenTypeOf))
+                    {
+                        writer.Line($"SourceGeneratedFormatterFactory.Instance.RegisterOpenGeneric(typeof({model.OpenTypeOf}), typeof({model.OpenFormatterTypeOf}));");
+                    }
+                }
+                // a generic type with a type-level [MessagePackFormatter], by its definition: the factory it names is
+                // asked for every instantiation; a formatter is closed like a generated one (statically for the
+                // harvested instantiations below, by the registry for the rest)
+                foreach (var model in orderedOpenAttributes)
+                {
+                    writer.Line(model.Custom.FactoryNew is { } factoryNew
+                        ? $"SourceGeneratedFormatterFactory.Instance.Register(typeof({model.OpenTypeOf}), {factoryNew});"
                         : $"SourceGeneratedFormatterFactory.Instance.RegisterOpenGeneric(typeof({model.OpenTypeOf}), typeof({model.OpenFormatterTypeOf}));");
                 }
                 // harvested closed forms are incidental defaults: they must not displace a declaration (surrogate,
@@ -352,6 +387,43 @@ static class FactoryEmitter
         writer.Line("#endif");
     }
 
+    // the generic types a type-level [MessagePackFormatter] decides, by their unbound typeof form
+    static Dictionary<string, AttributeFormatterTypeModel> AttributesByOpenType(ImmutableArray<AttributeFormatterTypeModel> attributeModels)
+    {
+        var byOpen = new Dictionary<string, AttributeFormatterTypeModel>(StringComparer.Ordinal);
+        foreach (var model in attributeModels)
+        {
+            if (model.OpenTypeOf.Length > 0)
+            {
+                byOpen[model.OpenTypeOf] = model;
+            }
+        }
+        return byOpen;
+    }
+
+    // The entry of a harvested closed instantiation. The type-level attribute wins over a generated formatter of the
+    // same generic type, as it does for a closed type: its factory is asked, or its formatter closed over the buffers
+    // and the type arguments.
+    static string[] HarvestedInstantiationLines(HarvestedGenericModel instantiation, Dictionary<string, string> genericByOpen, Dictionary<string, AttributeFormatterTypeModel> attributeByOpen)
+    {
+        if (!attributeByOpen.TryGetValue(instantiation.OpenTypeOf, out var attribute))
+        {
+            return [$"if (type == typeof({instantiation.ClosedTypeName})) return {ClosedFormatterConstruction(genericByOpen[instantiation.OpenTypeOf], instantiation)};"];
+        }
+        if (attribute.Custom.FactoryNew is { } factoryNew)
+        {
+            return
+            [
+                "#if NET9_0_OR_GREATER",
+                $"if (type == typeof({instantiation.ClosedTypeName})) return ((global::MessagePack.MessagePackFormatterFactory){factoryNew}).CreateFormatter<TWriteBuffer, TReadBuffer>(type);",
+                "#else",
+                $"if (type == typeof({instantiation.ClosedTypeName})) return {factoryNew}.CreateFormatter(typeof(TWriteBuffer), typeof(TReadBuffer), type);",
+                "#endif",
+            ];
+        }
+        return [$"if (type == typeof({instantiation.ClosedTypeName})) return new {attribute.OpenFormatterReference}<TWriteBuffer, TReadBuffer, {string.Join(", ", instantiation.TypeArguments)}>();"];
+    }
+
     // genericByOpen's value for an AllowPrivate generic type
     const string NestedGenericFormatter = "";
 
@@ -368,8 +440,9 @@ static class FactoryEmitter
     /// closure, and a module-initializer registration of each closed type into SourceGeneratedFormatterFactory,
     /// so root-only shapes resolve through DefaultAot, while Instance stays composable in explicit chains.
     /// </summary>
-    public static string EmitSerializableFactory(SerializableFactoryModel model, ImmutableArray<(ObjectModel? Object, UnionModel? Union)> models)
+    public static string EmitSerializableFactory(SerializableFactoryModel model, ImmutableArray<(ObjectModel? Object, UnionModel? Union)> models, ImmutableArray<AttributeFormatterTypeModel> attributeModels)
     {
+        var attributeByOpen = AttributesByOpenType(attributeModels);
         // the same open-model join EmitFactory performs: a harvested closed user generic is constructible only when its
         // open [MessagePackObject] definition produced a non-nested model in this compilation
         var genericByOpen = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -385,7 +458,7 @@ static class FactoryEmitter
             }
         }
         var instantiations = model.HarvestedGenerics
-            .Where(h => genericByOpen.ContainsKey(h.OpenTypeOf))
+            .Where(h => genericByOpen.ContainsKey(h.OpenTypeOf) || attributeByOpen.ContainsKey(h.OpenTypeOf))
             .OrderBy(static h => h.ClosedTypeName, StringComparer.Ordinal)
             .ToArray();
 
@@ -408,7 +481,7 @@ static class FactoryEmitter
         var entries = new List<(uint Hash, string[] Lines)>();
         foreach (var instantiation in instantiations)
         {
-            entries.Add((instantiation.TypeHash, [$"if (type == typeof({instantiation.ClosedTypeName})) return {ClosedFormatterConstruction(genericByOpen[instantiation.OpenTypeOf], instantiation)};"]));
+            entries.Add((instantiation.TypeHash, HarvestedInstantiationLines(instantiation, genericByOpen, attributeByOpen)));
         }
         foreach (var builtIn in model.HarvestedBuiltIns)
         {
@@ -417,7 +490,16 @@ static class FactoryEmitter
         EmitCreateFormatter(writer, entries);
 
         writer.Line();
-        BufferPairs.AppendCreateFormatterDispatch(writer);
+        BufferPairs.AppendCreateFormatterDispatch(writer, writer =>
+        {
+            foreach (var instantiation in instantiations)
+            {
+                if (attributeByOpen.TryGetValue(instantiation.OpenTypeOf, out var attribute) && attribute.Custom.FactoryNew is { } factoryNew)
+                {
+                    writer.Line($"if (valueType == typeof({instantiation.ClosedTypeName})) return ((global::MessagePack.MessagePackFormatterFactory){factoryNew}).CreateFormatter(writeBufferType, readBufferType, valueType);");
+                }
+            }
+        });
 
         var registrations = instantiations.Select(static h => h.ClosedTypeName)
             .Concat(model.HarvestedBuiltIns.Select(static h => h.ClosedTypeName))

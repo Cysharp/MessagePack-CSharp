@@ -16,7 +16,7 @@ namespace MessagePack;
 /// This factory sits ahead of the chain <see cref="MessagePackFormatterFactory.WithTypeless"/> extends, like
 /// <see cref="NativeDateTimeFormatterFactory"/>, because the source-generated factory registers the generic-view
 /// formatter for such a member type. It claims exactly the types the two orders disagree on; a type-level
-/// [MessagePackFormatter] (or [MessagePackObject] / [DataContract]) keeps its claim.
+/// [MessagePackFormatter] (or [MessagePackObject]) keeps its claim.
 /// </summary>
 internal sealed class TypelessNonGenericCollectionFormatterFactory : GenericFormatterFactoryBase
 {

@@ -1498,10 +1498,12 @@ static class ObjectParser
             }
             return;
         }
-        // user generics: only this compilation's [MessagePackObject] definitions,
+        // user generics: only this compilation's [MessagePackObject] definitions (and the ones a type-level
+        // [MessagePackFormatter] directs at a formatter or factory, which the generated factory closes the same way),
         // another assembly's generated formatters are internal to it (its own compilation harvests)
+        var attributeDirected = HasAttribute(named.OriginalDefinition, FormatterAttributeName);
         if (!SymbolEqualityComparer.Default.Equals(named.OriginalDefinition.ContainingAssembly, compilation.Assembly)
-            || !HasMessagePackObjectAttribute(named.OriginalDefinition)
+            || !(attributeDirected || HasMessagePackObjectAttribute(named.OriginalDefinition))
             || IsNestedInGenericType(named))
         {
             // (a type nested in a generic, Outer<int>.Inner, is generic through its container only: the parser
@@ -1519,7 +1521,15 @@ static class ObjectParser
             ClosedTypeName: closedTypeName,
             TypeHash: TypeHash.Of(named),
             TypeArguments: new EquatableArray<string>([.. named.TypeArguments.Select(static a => a.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))]),
-            OpenFormatterName: GeneratedOpenFormatterName(named.OriginalDefinition)));
+            // (no generated formatter to name where the attribute decides: such a closure over a private type argument
+            // is left to the registry)
+            OpenFormatterName: attributeDirected ? "" : GeneratedOpenFormatterName(named.OriginalDefinition)));
+        if (attributeDirected)
+        {
+            // what the type's own formatter writes is its business: the type arguments, harvested above, are what it
+            // can ask the resolver for
+            return;
+        }
 
         // The definition's own harvest drops every member type that mentions a type parameter (List<T>), so the closed
         // graph below it (List<string>, Box<int> for Box<T> { Box<int> Inner }) is reachable only through this closed
@@ -2071,12 +2081,13 @@ static class ObjectParser
         return null;
     }
 
-    // [MessagePackObject] counts from base types too (Inherited = true), [DataContract] on the type itself, the claim
-    // rule of ReflectionFormatterFactory.HasObjectClaim
+    // [MessagePackObject] counts from base types too (Inherited = true), [DataContract] on the type itself unless the
+    // type is a collection (it is then served as its elements), the claim rule of ReflectionFormatterFactory.HasObjectClaim
     static bool HasSchemaOfItsOwn(INamedTypeSymbol named)
     {
         var definition = named.OriginalDefinition;
-        if (HasAttribute(definition, FormatterAttributeName) || HasAttribute(definition, DataContractAttributeName))
+        if (HasAttribute(definition, FormatterAttributeName)
+            || (HasAttribute(definition, DataContractAttributeName) && !ImplementsEnumerable(definition)))
         {
             return true;
         }
@@ -2091,6 +2102,19 @@ static class ObjectParser
     }
 
     const string DataContractAttributeName = "System.Runtime.Serialization.DataContractAttribute";
+
+    // typeof(IEnumerable).IsAssignableFrom, for a class or struct
+    internal static bool ImplementsEnumerable(INamedTypeSymbol type)
+    {
+        foreach (var implemented in type.AllInterfaces)
+        {
+            if (implemented.SpecialType == SpecialType.System_Collections_IEnumerable)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     // the built-in formatters that take their nested formatters from outside: ICollectionFormatterInitializer
     // (one slot) and IKeyValueFormatterInitializer (two); the names are BuiltInGenericFormatterName's (plus the array
@@ -3126,6 +3150,11 @@ static class ObjectParser
     // a dotted static-member expression at the attribute site ("StringComparer.OrdinalIgnoreCase")
     // and emitted as direct code, this form exists only here: the runtime tier rejects it and points at the source
     // generator. memberType is the serialized value's (the member's) type.
+    // openGenericTarget: the type-level attribute of a generic type (memberType is then that definition). A factory is
+    // bound as for any type. A formatter is generic over the buffer pair and then the type's own parameters, in order
+    // (BoxFormatter<TWriteBuffer, TReadBuffer, T> : IMessagePackFormatter<TWriteBuffer, TReadBuffer, Box<T>>), the shape
+    // of a generated generic formatter, because SourceGeneratedFormatterFactory.RegisterOpenGeneric closes it the same
+    // way; FormatterNew then carries its name without type arguments instead of an expression.
 
     internal static bool TryBuildCustomFormatter(
         AttributeData attribute,
@@ -3135,7 +3164,8 @@ static class ObjectParser
         GeneratorAttributeSyntaxContext context,
         List<DiagnosticInfo> diagnostics,
         out CustomFormatterModel? custom,
-        INamedTypeSymbol? accessScope = null)
+        INamedTypeSymbol? accessScope = null,
+        INamedTypeSymbol? openGenericTarget = null)
     {
         custom = null;
         var member = subject;
@@ -3234,11 +3264,14 @@ static class ObjectParser
             {
                 // a formatter may implement the interface for several types: the one for the member's type is the
                 // match, the first one is the diagnostic's subject when none matches
-                if (formatterInterface is null || IsSameType(compilation, implemented.TypeArguments[2], memberType))
+                var serves = openGenericTarget is null
+                    ? IsSameType(compilation, implemented.TypeArguments[2], memberType)
+                    : IsOpenTargetOverFormatterParameters(implemented.TypeArguments[2], openGenericTarget, definition);
+                if (formatterInterface is null || serves)
                 {
                     formatterInterface = implemented;
                 }
-                if (IsSameType(compilation, implemented.TypeArguments[2], memberType))
+                if (serves)
                 {
                     break;
                 }
@@ -3248,6 +3281,11 @@ static class ObjectParser
         {
             diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidFormatterAttribute, $"'{member}': '{formatterType.ToDisplayString()}' is neither a MessagePackFormatterFactory nor an IMessagePackFormatter implementation.", location));
             return false;
+        }
+
+        if (openGenericTarget is not null)
+        {
+            return TryBuildOpenGenericFormatter(formatterType, definition, formatterInterface, openGenericTarget, arguments, member, location, context, diagnostics, out custom);
         }
 
         // a closed formatter type would pin one buffer pair and can never satisfy the generated formatter's own
@@ -3283,6 +3321,148 @@ static class ObjectParser
         return true;
     }
 
+    // The formatter a generic type's attribute names: Formatter<TWriteBuffer, TReadBuffer, T...> serving Target<T...>.
+    static bool TryBuildOpenGenericFormatter(
+        INamedTypeSymbol formatterType,
+        INamedTypeSymbol definition,
+        INamedTypeSymbol formatterInterface,
+        INamedTypeSymbol target,
+        ImmutableArray<TypedConstant> arguments,
+        string member,
+        LocationInfo? location,
+        GeneratorAttributeSyntaxContext context,
+        List<DiagnosticInfo> diagnostics,
+        out CustomFormatterModel? custom)
+    {
+        custom = null;
+        var arity = target.TypeParameters.Length;
+        var shape = $"{definition.Name}<TWriteBuffer, TReadBuffer, {string.Join(", ", target.TypeParameters.Select(static p => p.Name))}> : IMessagePackFormatter<TWriteBuffer, TReadBuffer, {target.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}>";
+        if (!formatterType.IsUnboundGenericType
+            || definition.TypeParameters.Length != 2 + arity
+            || IsNestedInGenericType(definition)
+            || formatterInterface.TypeArguments[0] is not ITypeParameterSymbol { Ordinal: 0 }
+            || formatterInterface.TypeArguments[1] is not ITypeParameterSymbol { Ordinal: 1 }
+            || !IsOpenTargetOverFormatterParameters(formatterInterface.TypeArguments[2], target, definition))
+        {
+            diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidFormatterAttribute, $"'{member}': the formatter of a generic type is passed as an unbound generic over the buffer pair and then the type's own type parameters, in their order: typeof({definition.Name}<{new string(',', arity + 1)}>) where {shape}; anything else needs a MessagePackFormatterFactory.", location));
+            return false;
+        }
+        for (int i = 0; i < arity; i++)
+        {
+            if (!ConstraintsAreImplied(definition.TypeParameters[2 + i], target.TypeParameters[i], definition, target))
+            {
+                // the formatter is closed for every instantiation of the type, by generated code and by the registry
+                diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidFormatterAttribute, $"'{member}': '{formatterType.ToDisplayString()}' constrains its type parameter '{definition.TypeParameters[2 + i].Name}' beyond what '{target.ToDisplayString()}' requires of '{target.TypeParameters[i].Name}', so it cannot be closed for every instantiation of the type; give the type the same constraints, or relax the formatter's.", location));
+                return false;
+            }
+        }
+        if (LacksRefStructAllowance(definition, context, out var why))
+        {
+            diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidFormatterAttribute, $"'{member}': '{formatterType.ToDisplayString()}' cannot be closed over the generated formatter's buffer types on this target (CS9244) because {why}.", location));
+            return false;
+        }
+        // the registry closes an instantiation the generator did not see through Activator, which takes no arguments
+        // and reaches a public constructor only
+        if (!arguments.IsEmpty || !definition.InstanceConstructors.Any(static c => c.Parameters.Length == 0 && c.DeclaredAccessibility == Accessibility.Public))
+        {
+            diagnostics.Add(new DiagnosticInfo(Diagnostics.FormatterAttributeArguments, $"'{member}': the formatter of a generic type is constructed without arguments, through a public parameterless constructor ('{formatterType.ToDisplayString()}'); to pass arguments, name a MessagePackFormatterFactory.", location));
+            return false;
+        }
+        custom = new CustomFormatterModel(
+            FactoryNew: null,
+            TypeOfExpr: null,
+            FormatterNew: StripTypeArguments(definition.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)));
+        return true;
+    }
+
+    // `candidate` is `target` over the formatter's own value parameters, in order: Box<T> for BoxFormatter<TW, TR, T>
+    // (the formatter's third parameter onwards are the type's first onwards)
+    static bool IsOpenTargetOverFormatterParameters(ITypeSymbol candidate, INamedTypeSymbol target, INamedTypeSymbol formatterDefinition)
+    {
+        if (candidate is not INamedTypeSymbol named
+            || !SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, target.OriginalDefinition)
+            || named.TypeArguments.Length != target.TypeParameters.Length)
+        {
+            return false;
+        }
+        for (int i = 0; i < named.TypeArguments.Length; i++)
+        {
+            if (named.TypeArguments[i] is not ITypeParameterSymbol parameter
+                || parameter.Ordinal != i + 2
+                || !SymbolEqualityComparer.Default.Equals(parameter.ContainingSymbol, formatterDefinition))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // every constraint of the formatter's parameter is one the type's parameter carries too (compared by declaration:
+    // an implication between two different constraints is not looked for)
+    static bool ConstraintsAreImplied(ITypeParameterSymbol formatterParameter, ITypeParameterSymbol targetParameter, INamedTypeSymbol formatterDefinition, INamedTypeSymbol target)
+    {
+        if ((formatterParameter.HasReferenceTypeConstraint && !targetParameter.HasReferenceTypeConstraint)
+            || (formatterParameter.HasUnmanagedTypeConstraint && !targetParameter.HasUnmanagedTypeConstraint)
+            || (formatterParameter.HasValueTypeConstraint && !targetParameter.HasValueTypeConstraint)
+            || (formatterParameter.HasNotNullConstraint && !(targetParameter.HasNotNullConstraint || targetParameter.HasValueTypeConstraint))
+            || (formatterParameter.HasConstructorConstraint && !(targetParameter.HasConstructorConstraint || targetParameter.HasValueTypeConstraint)))
+        {
+            return false;
+        }
+        foreach (var constraint in formatterParameter.ConstraintTypes)
+        {
+            var found = false;
+            foreach (var targetConstraint in targetParameter.ConstraintTypes)
+            {
+                if (SameOverParameters(constraint, targetConstraint, formatterDefinition, target))
+                {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // the same type once the formatter's value parameters are read as the type's (IComparable<T> on both sides)
+    static bool SameOverParameters(ITypeSymbol formatterSide, ITypeSymbol targetSide, INamedTypeSymbol formatterDefinition, INamedTypeSymbol target)
+    {
+        switch (formatterSide)
+        {
+            case ITypeParameterSymbol parameter when SymbolEqualityComparer.Default.Equals(parameter.ContainingSymbol, formatterDefinition):
+                return targetSide is ITypeParameterSymbol targetParameter
+                    && targetParameter.Ordinal == parameter.Ordinal - 2
+                    && SymbolEqualityComparer.Default.Equals(targetParameter.ContainingSymbol, target);
+            case IArrayTypeSymbol array:
+                return targetSide is IArrayTypeSymbol targetArray
+                    && array.Rank == targetArray.Rank
+                    && SameOverParameters(array.ElementType, targetArray.ElementType, formatterDefinition, target);
+            case INamedTypeSymbol { IsGenericType: true } named:
+                if (targetSide is not INamedTypeSymbol { IsGenericType: true } targetNamed
+                    || !SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, targetNamed.OriginalDefinition)
+                    || named.TypeArguments.Length != targetNamed.TypeArguments.Length)
+                {
+                    return false;
+                }
+                for (int i = 0; i < named.TypeArguments.Length; i++)
+                {
+                    if (!SameOverParameters(named.TypeArguments[i], targetNamed.TypeArguments[i], formatterDefinition, target))
+                    {
+                        return false;
+                    }
+                }
+                return named.ContainingType is null
+                    ? targetNamed.ContainingType is null
+                    : targetNamed.ContainingType is not null && SameOverParameters(named.ContainingType, targetNamed.ContainingType, formatterDefinition, target);
+            default:
+                return SymbolEqualityComparer.Default.Equals(formatterSide, targetSide);
+        }
+    }
+
     // The generated formatter on a net9+ target passes its own buffer type parameters, which allow ref struct
     // buffers, to the attributed formatter: that one's parameters must allow them too (CS9244 otherwise). The
     // referenced Roslyn predates the constraint, so a declaration in this compilation is read off its syntax, and a
@@ -3310,6 +3490,10 @@ static class ObjectParser
             }
             foreach (var typeParameter in definition.TypeParameters)
             {
+                if (typeParameter.Ordinal >= 2)
+                {
+                    break; // the value parameters of a generic type's formatter: only the buffer pair is closed over buffers
+                }
                 var allowed = false;
                 foreach (var reference in definition.DeclaringSyntaxReferences)
                 {
