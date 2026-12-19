@@ -30,8 +30,9 @@ public sealed class SourceGeneratedFormatterFactory : MessagePackFormatterFactor
     sealed class Registrations
     {
         public readonly ConcurrentDictionary<Type, MessagePackFormatterFactory> Factories = new();
-        // open [MessagePackObject] definition -> open generated formatter definition (TWriteBuffer, TReadBuffer, then
-        // the value type's own parameters), closed at run time for instantiations the generator never saw
+        // open definition -> open formatter definition (TWriteBuffer, TReadBuffer, then the value type's own
+        // parameters), closed at run time for instantiations the generator never saw: a [MessagePackObject] type's
+        // generated formatter, or the formatter a type-level [MessagePackFormatter] names for a generic type
         public readonly ConcurrentDictionary<Type, Type> OpenGenericFormatters = new();
     }
 
@@ -54,7 +55,8 @@ public sealed class SourceGeneratedFormatterFactory : MessagePackFormatterFactor
     ConcurrentDictionary<Type, MessagePackFormatterFactory> factories => registrations.Factories;
 
     /// <summary>
-    /// Registers the generated formatter definition for an open generic <see cref="MessagePackObjectAttribute"/> type:
+    /// Registers the formatter definition for an open generic type, a generated one for a
+    /// <see cref="MessagePackObjectAttribute"/> type or the one a type-level <see cref="MessagePackFormatterAttribute"/> names:
     /// <paramref name="openFormatterType"/> takes the buffer pair and then the value type's own type parameters. An
     /// instantiation the generator did not construct statically is closed here at run time, by <see cref="Instance"/>
     /// only (<see cref="AotInstance"/> declines it). Called by generated module initializers.

@@ -794,9 +794,9 @@ public sealed class SerializableMemberTypeAnalyzer : DiagnosticAnalyzer
             {
                 return TypeArgumentsItSerializesAreServed(type, ref offender);
             }
-            // type-level [MessagePackFormatter] registers through the annotated assembly's generated factory,
-            // but only for non-generic types (MsgPack014 territory otherwise)
-            if (type is not INamedTypeSymbol { IsGenericType: true }
+            // type-level [MessagePackFormatter] registers through the annotated assembly's generated factory, a
+            // generic type by its definition (a type nested in a generic one is not registered: MsgPack014)
+            if (!ObjectParser.IsNestedInGenericType(type)
                 && FindAttribute(type, FormatterAttributeName) is not null)
             {
                 return true;
