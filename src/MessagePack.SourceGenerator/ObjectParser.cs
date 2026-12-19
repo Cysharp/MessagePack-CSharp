@@ -2071,12 +2071,13 @@ static class ObjectParser
         return null;
     }
 
-    // [MessagePackObject] counts from base types too (Inherited = true), [DataContract] on the type itself, the claim
-    // rule of ReflectionFormatterFactory.HasObjectClaim
+    // [MessagePackObject] counts from base types too (Inherited = true), [DataContract] on the type itself unless the
+    // type is a collection (it is then served as its elements), the claim rule of ReflectionFormatterFactory.HasObjectClaim
     static bool HasSchemaOfItsOwn(INamedTypeSymbol named)
     {
         var definition = named.OriginalDefinition;
-        if (HasAttribute(definition, FormatterAttributeName) || HasAttribute(definition, DataContractAttributeName))
+        if (HasAttribute(definition, FormatterAttributeName)
+            || (HasAttribute(definition, DataContractAttributeName) && !ImplementsEnumerable(definition)))
         {
             return true;
         }
@@ -2091,6 +2092,19 @@ static class ObjectParser
     }
 
     const string DataContractAttributeName = "System.Runtime.Serialization.DataContractAttribute";
+
+    // typeof(IEnumerable).IsAssignableFrom, for a class or struct
+    internal static bool ImplementsEnumerable(INamedTypeSymbol type)
+    {
+        foreach (var implemented in type.AllInterfaces)
+        {
+            if (implemented.SpecialType == SpecialType.System_Collections_IEnumerable)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     // the built-in formatters that take their nested formatters from outside: ICollectionFormatterInitializer
     // (one slot) and IKeyValueFormatterInitializer (two); the names are BuiltInGenericFormatterName's (plus the array

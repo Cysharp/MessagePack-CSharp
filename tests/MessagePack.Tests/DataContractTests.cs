@@ -90,6 +90,98 @@ public class DataContractTests
         Assert.Equal(new byte[] { 0x91, 0x01 }, V4.Serialize(new DcPartial { A = 1, B = "dropped" }));
     }
 
+    // ---- [DataContract] on a collection class: its elements, as v3 wrote them ----
+
+    [Fact]
+    public void CollectionClass_IsWrittenAsItsElements()
+    {
+        var tags = new DcTags { "a", "b" };
+        var expected = new byte[] { 0x92, 0xA1, (byte)'a', 0xA1, (byte)'b' };
+        Assert.Equal(expected, Oracle.Serialize(tags));
+        Assert.Equal(expected, V4.Serialize(tags)); // was 0x90: claimed as an object with no [DataMember] members
+        Assert.Equal(expected, V4.Serialize(tags, reflectionOptions));
+        Assert.Equal(["a", "b"], V4.Deserialize<DcTags>(expected)!); // v3 data came back as an empty list
+        Assert.Equal(["a", "b"], V4.Deserialize<DcTags>(expected, reflectionOptions)!);
+    }
+
+    [Fact]
+    public void GenericCollectionClass_IsWrittenAsItsElements()
+    {
+        var tags = new DcGenericTags<int> { 1, 2 };
+        var expected = new byte[] { 0x92, 0x01, 0x02 };
+        Assert.Equal(expected, Oracle.Serialize(tags));
+        Assert.Equal(expected, V4.Serialize(tags));
+        Assert.Equal([1, 2], V4.Deserialize<DcGenericTags<int>>(expected)!);
+    }
+
+    [Fact]
+    public void DictionaryClass_IsWrittenAsItsEntries()
+    {
+        var scores = new DcScores { ["a"] = "x" };
+        var expected = new byte[] { 0x81, 0xA1, (byte)'a', 0xA1, (byte)'x' };
+        Assert.Equal(expected, Oracle.Serialize(scores));
+        Assert.Equal(expected, V4.Serialize(scores));
+        Assert.Equal("x", V4.Deserialize<DcScores>(expected)!["a"]);
+    }
+
+    [Fact]
+    public void CollectionClass_ReadsTheFixedWidthIntegersV3Wrote()
+    {
+        // v3 wrote a non-generic class derived from List<int> through its non-generic view: boxed, fixed-width int32
+        var v3 = Oracle.Serialize(new DcNumbers { 1, 2 });
+        Assert.Equal(new byte[] { 0x92, 0xD2, 0, 0, 0, 1, 0xD2, 0, 0, 0, 2 }, v3);
+        Assert.Equal([1, 2], V4.Deserialize<DcNumbers>(v3)!);
+        Assert.Equal(new byte[] { 0x92, 0x01, 0x02 }, V4.Serialize(new DcNumbers { 1, 2 }));
+    }
+
+    [Fact]
+    public void CollectionClass_WithDataMembers_IsStillItsElements()
+    {
+        // v3's order (DynamicGenericResolver ahead of DynamicObjectResolver) and the generator's collection harvest:
+        // the elements are the contract, a [DataMember] next to them is not written
+        var tags = new DcNamedTags { "a" };
+        tags.Name = "n";
+        var expected = new byte[] { 0x91, 0xA1, (byte)'a' };
+        Assert.Equal(expected, Oracle.Serialize(tags));
+        Assert.Equal(expected, V4.Serialize(tags));
+        Assert.Equal(expected, V4.Serialize(tags, reflectionOptions));
+    }
+
+    [Fact]
+    public void CollectionClass_HasOneFormat_AsRootAndAsMember()
+    {
+        // the generator's harvest registers the collection formatter for a member type; a type no member mentions is
+        // resolved at run time, and both must agree (the run-time tier wrote [] for DcRootOnlyTags)
+        var holder = new DcTagsHolder { Tags = ["a"] };
+        var expected = new byte[] { 0x91, 0x91, 0xA1, (byte)'a' };
+        Assert.Equal(expected, V4.Serialize(holder));
+        Assert.Equal(expected, V4.Serialize(holder, MessagePack.MessagePackSerializerOptions.DefaultAot));
+        Assert.Equal(new byte[] { 0x91, 0xA1, (byte)'a' }, V4.Serialize(new DcHeldTags { "a" }));
+        Assert.Equal(new byte[] { 0x91, 0xA1, (byte)'a' }, V4.Serialize(new DcRootOnlyTags { "a" }));
+    }
+
+    [Fact]
+    public void EnumerableTheCatchAllCannotConstruct_IsStillServedAsTheObject()
+    {
+        // IEnumerable<int> alone, no constructor taking a collection: no collection formatter applies, so the
+        // reflection tier's [DataContract] table serves it, as v3's DynamicObjectResolver did
+        var value = new DcEnumerableObject { A = 7 };
+        var expected = new byte[] { 0x91, 0x07 };
+        Assert.Equal(expected, Oracle.Serialize(value));
+        Assert.Equal(expected, V4.Serialize(value));
+        Assert.Equal(expected, V4.Serialize(value, reflectionOptions));
+        Assert.Equal(7, V4.Deserialize<DcEnumerableObject>(expected)!.A);
+    }
+
+    [Fact]
+    public void MessagePackObjectCollectionClass_KeepsItsObjectClaim_WithDataContractBesideIt()
+    {
+        var value = new DcKeyedBag { Name = "n", Items = { 1 } };
+        var bytes = V4.Serialize(value, reflectionOptions);
+        Assert.Equal(new byte[] { 0x92, 0xA1, (byte)'n', 0x91, 0x01 }, bytes);
+        Assert.Equal(bytes, V4.Serialize(value)); // the generated formatter
+    }
+
     [Fact]
     public void MixedOrderAndName_Throws()
     {
@@ -172,4 +264,61 @@ public class DcIgnoreAlias
 {
     public int A { get; set; }
     [IgnoreDataMember] public string? Skip { get; set; }
+}
+
+[DataContract]
+public class DcTags : List<string> { }
+
+[DataContract]
+public class DcGenericTags<T> : List<T> { }
+
+[DataContract]
+public class DcScores : Dictionary<string, string> { }
+
+[DataContract]
+public class DcNumbers : List<int> { }
+
+[DataContract]
+public class DcNamedTags : List<string>
+{
+    [DataMember] public string? Name { get; set; }
+}
+
+[DataContract]
+public class DcHeldTags : List<string> { }
+
+// mentioned by no member: the generator's harvest never sees it
+[DataContract]
+public class DcRootOnlyTags : List<string> { }
+
+[MessagePackObject]
+public class DcTagsHolder
+{
+    [Key(0)] public DcHeldTags? Tags { get; set; }
+}
+
+[DataContract]
+public class DcEnumerableObject : IEnumerable<int>
+{
+    [DataMember(Order = 0)] public int A { get; set; }
+
+    public IEnumerator<int> GetEnumerator()
+    {
+        yield return A;
+    }
+
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+}
+
+[DataContract]
+[MessagePackObject]
+public class DcKeyedBag : IEnumerable<int>
+{
+    [Key(0)] public string? Name { get; set; }
+
+    [Key(1)] public List<int> Items { get; set; } = new();
+
+    public IEnumerator<int> GetEnumerator() => Items.GetEnumerator();
+
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 }

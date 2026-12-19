@@ -784,10 +784,13 @@ public sealed class SerializableMemberTypeAnalyzer : DiagnosticAnalyzer
             }
             // [MessagePackObject] counts from a base type too: the attribute is Inherited = true and the Default chain's
             // reflection tier serves an unannotated derived type that way (the AOT chains do not, see MsgPack110)
+            // [DataContract] on a collection type claims nothing: the type is served as its elements by the collection
+            // rules below (ReflectionFormatterFactory.HasObjectClaim), and as the object only when none of them applies
+            var dataContract = FindAttribute(type, DataContractAttributeName) is not null;
             if (FormatterSymbols.FindInheritedMessagePackObject(type) is not null
                 || FindAttribute(type, UnionTagAttributeName) is not null
                 // served by the Default chain's reflection tail (SG stays out, v3-parity)
-                || FindAttribute(type, DataContractAttributeName) is not null)
+                || (dataContract && !ObjectParser.ImplementsEnumerable(type)))
             {
                 return TypeArgumentsItSerializesAreServed(type, ref offender);
             }
@@ -919,6 +922,7 @@ public sealed class SerializableMemberTypeAnalyzer : DiagnosticAnalyzer
                 }
                 if (chosen is not null)
                 {
+                    dataContract = false; // a collection the catch-all serves: its elements decide
                     var elementsOk = true;
                     foreach (var argument in chosen.TypeArguments)
                     {
@@ -937,6 +941,13 @@ public sealed class SerializableMemberTypeAnalyzer : DiagnosticAnalyzer
                         return false;
                     }
                 }
+            }
+
+            if (dataContract)
+            {
+                // a [DataContract] collection type no collection formatter can construct: the reflection tail serves it
+                // as the object
+                return TypeArgumentsItSerializesAreServed(type, ref offender);
             }
 
             offender = type;
