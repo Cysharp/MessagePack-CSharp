@@ -556,6 +556,17 @@ internal readonly struct Int32MidLaneCodec<TMode> : IElementCodec<int>
 {
     const int SerializeRegionElements = 4096;
 
+    // the short-run members of the interface, as Int32ElementCodec has them
+    public int ShortRunLength => 16;
+
+    public int MaxElementLength => MessagePack.MessagePackPrimitives.MaxInt32Length;
+
+    public int UnsafeWriteElement(ref byte destination, int value) => MessagePack.MessagePackPrimitives.UnsafeWriteInt32(ref destination, value);
+
+    public int ReadElement<TReadBuffer>(ref TReadBuffer buffer)
+        where TReadBuffer : struct, IReadBuffer, allows ref struct
+        => buffer.ReadInt32();
+
     public void WriteElements<TWriteBuffer>(ref TWriteBuffer buffer, ReadOnlySpan<int> source)
         where TWriteBuffer : struct, IWriteBuffer, allows ref struct
     {

@@ -16,6 +16,26 @@ namespace MessagePack.Formatters;
 
 internal interface IElementCodec<T> where T : unmanaged
 {
+    /// <summary>Runs shorter than this are written and read element by element by <see cref="ElementRun"/>, without
+    /// entering WriteElements / ReadElements. It is the length of the codec's first vector lane, below which those
+    /// methods are scalar from end to end, or a longer one where entering them costs more than the first lanes save
+    /// (float, double). The choice is between two paths that produce the same bytes and run the same checks.</summary>
+    int ShortRunLength { get; }
+
+    /// <summary>The worst-case size of one element's token.</summary>
+    int MaxElementLength { get; }
+
+    /// <summary>Writes one element into a destination of MaxElementLength bytes and returns the bytes written.</summary>
+    int UnsafeWriteElement(ref byte destination, T value);
+
+    /// <summary>Reads one element.</summary>
+    T ReadElement<TReadBuffer>(ref TReadBuffer buffer)
+        where TReadBuffer : struct, IReadBuffer
+#if NET9_0_OR_GREATER
+        , allows ref struct
+#endif
+        ;
+
     void WriteElements<TWriteBuffer>(ref TWriteBuffer buffer, ReadOnlySpan<T> source)
         where TWriteBuffer : struct, IWriteBuffer
 #if NET9_0_OR_GREATER
@@ -29,6 +49,62 @@ internal interface IElementCodec<T> where T : unmanaged
         , allows ref struct
 #endif
         ;
+}
+
+/// <summary>
+/// How the primitive collection formatters reach an element codec. WriteElements and ReadElements are sized for long
+/// runs: vector lanes, region reservations, and the frame that comes with them. Collections in real payloads are
+/// often empty or a few elements long, and such a run would mostly pay for that frame. A run below the codec's
+/// ShortRunLength is written and read here, inlined into the formatter, with the codec's own per-element writer and
+/// reader, so the bytes and the checks are the ones the scalar tail of WriteElements / ReadElements produces.
+/// </summary>
+internal static class ElementRun
+{
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void WriteRun<TCodec, TWriteBuffer, T>(this TCodec codec, ref TWriteBuffer buffer, ReadOnlySpan<T> source)
+        where TCodec : struct, IElementCodec<T>
+        where TWriteBuffer : struct, IWriteBuffer
+#if NET9_0_OR_GREATER
+        , allows ref struct
+#endif
+        where T : unmanaged
+    {
+        if (source.Length < codec.ShortRunLength)
+        {
+            if (source.Length != 0)
+            {
+                ref byte destination = ref buffer.GetReference(source.Length * codec.MaxElementLength);
+                int written = 0;
+                for (int i = 0; i < source.Length; i++)
+                {
+                    written += codec.UnsafeWriteElement(ref Unsafe.Add(ref destination, written), source[i]);
+                }
+                buffer.Advance(written);
+            }
+            return;
+        }
+        codec.WriteElements(ref buffer, source);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void ReadRun<TCodec, TReadBuffer, T>(this TCodec codec, ref TReadBuffer buffer, Span<T> destination)
+        where TCodec : struct, IElementCodec<T>
+        where TReadBuffer : struct, IReadBuffer
+#if NET9_0_OR_GREATER
+        , allows ref struct
+#endif
+        where T : unmanaged
+    {
+        if (destination.Length < codec.ShortRunLength)
+        {
+            for (int i = 0; i < destination.Length; i++)
+            {
+                destination[i] = codec.ReadElement(ref buffer);
+            }
+            return;
+        }
+        codec.ReadElements(ref buffer, destination);
+    }
 }
 
 #region varint
@@ -415,6 +491,21 @@ file static class WeaveTables
 /// </summary>
 internal readonly struct Int32ElementCodec : IElementCodec<int>
 {
+    public int ShortRunLength => 16;
+
+    public int MaxElementLength => MessagePackPrimitives.MaxInt32Length;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int UnsafeWriteElement(ref byte destination, int value) => MessagePackPrimitives.UnsafeWriteInt32(ref destination, value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int ReadElement<TReadBuffer>(ref TReadBuffer buffer)
+        where TReadBuffer : struct, IReadBuffer
+#if NET9_0_OR_GREATER
+        , allows ref struct
+#endif
+        => buffer.ReadInt32();
+
     // Serialize reserves worst case (5 bytes/element) for a region up front and emits into
     // it with a register-accumulated offset, one Advance per region. Everything inside the
     // region loop is pure register arithmetic — per-element buffer calls pay byref
@@ -952,6 +1043,21 @@ internal readonly struct Int32ElementCodec : IElementCodec<int>
 /// </summary>
 internal readonly struct SByteElementCodec : IElementCodec<sbyte>
 {
+    public int ShortRunLength => 16;
+
+    public int MaxElementLength => MessagePackPrimitives.MaxInt8Length;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int UnsafeWriteElement(ref byte destination, sbyte value) => MessagePackPrimitives.UnsafeWriteSByte(ref destination, value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public sbyte ReadElement<TReadBuffer>(ref TReadBuffer buffer)
+        where TReadBuffer : struct, IReadBuffer
+#if NET9_0_OR_GREATER
+        , allows ref struct
+#endif
+        => buffer.ReadSByte();
+
     internal const int SerializeRegionElements = 8192; // * 2B = 16KB
 
     public void WriteElements<TWriteBuffer>(ref TWriteBuffer buffer, ReadOnlySpan<sbyte> source)
@@ -1105,6 +1211,21 @@ internal readonly struct SByteElementCodec : IElementCodec<sbyte>
 /// </summary>
 internal readonly struct ByteElementCodec : IElementCodec<byte>
 {
+    public int ShortRunLength => 16;
+
+    public int MaxElementLength => MessagePackPrimitives.MaxUInt8Length;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int UnsafeWriteElement(ref byte destination, byte value) => MessagePackPrimitives.UnsafeWriteByte(ref destination, value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public byte ReadElement<TReadBuffer>(ref TReadBuffer buffer)
+        where TReadBuffer : struct, IReadBuffer
+#if NET9_0_OR_GREATER
+        , allows ref struct
+#endif
+        => buffer.ReadByte();
+
     internal const int SerializeRegionElements = 8192; // * 2B = 16KB
 
     public void WriteElements<TWriteBuffer>(ref TWriteBuffer buffer, ReadOnlySpan<byte> source)
@@ -1247,6 +1368,21 @@ internal readonly struct ByteElementCodec : IElementCodec<byte>
 /// <summary>int16 element core: region-reserved scalar ladder emit (see <see cref="Int32ElementCodec"/> for the region rationale).</summary>
 internal readonly struct Int16ElementCodec : IElementCodec<short>
 {
+    public int ShortRunLength => 16;
+
+    public int MaxElementLength => MessagePackPrimitives.MaxInt16Length;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int UnsafeWriteElement(ref byte destination, short value) => MessagePackPrimitives.UnsafeWriteInt16(ref destination, value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public short ReadElement<TReadBuffer>(ref TReadBuffer buffer)
+        where TReadBuffer : struct, IReadBuffer
+#if NET9_0_OR_GREATER
+        , allows ref struct
+#endif
+        => buffer.ReadInt16();
+
     internal const int SerializeRegionElements = 4096; // * 3B = 12KB
 
     public void WriteElements<TWriteBuffer>(ref TWriteBuffer buffer, ReadOnlySpan<short> source)
@@ -1535,6 +1671,21 @@ internal readonly struct Int16ElementCodec : IElementCodec<short>
 /// pattern with no overflow test).</summary>
 internal readonly struct UInt16ElementCodec : IElementCodec<ushort>
 {
+    public int ShortRunLength => 16;
+
+    public int MaxElementLength => MessagePackPrimitives.MaxUInt16Length;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int UnsafeWriteElement(ref byte destination, ushort value) => MessagePackPrimitives.UnsafeWriteUInt16(ref destination, value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ushort ReadElement<TReadBuffer>(ref TReadBuffer buffer)
+        where TReadBuffer : struct, IReadBuffer
+#if NET9_0_OR_GREATER
+        , allows ref struct
+#endif
+        => buffer.ReadUInt16();
+
     internal const int SerializeRegionElements = 4096; // * 3B = 12KB
 
     public void WriteElements<TWriteBuffer>(ref TWriteBuffer buffer, ReadOnlySpan<ushort> source)
@@ -1779,6 +1930,21 @@ internal readonly struct UInt16ElementCodec : IElementCodec<ushort>
 /// decode gates validate a single code pattern.</summary>
 internal readonly struct UInt32ElementCodec : IElementCodec<uint>
 {
+    public int ShortRunLength => 16;
+
+    public int MaxElementLength => MessagePackPrimitives.MaxUInt32Length;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int UnsafeWriteElement(ref byte destination, uint value) => MessagePackPrimitives.UnsafeWriteUInt32(ref destination, value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public uint ReadElement<TReadBuffer>(ref TReadBuffer buffer)
+        where TReadBuffer : struct, IReadBuffer
+#if NET9_0_OR_GREATER
+        , allows ref struct
+#endif
+        => buffer.ReadUInt32();
+
     internal const int SerializeRegionElements = 4096; // * 5B = 20KB
 
     public void WriteElements<TWriteBuffer>(ref TWriteBuffer buffer, ReadOnlySpan<uint> source)
@@ -2083,6 +2249,21 @@ internal readonly struct UInt32ElementCodec : IElementCodec<uint>
 /// which does not carry the pattern.</summary>
 internal readonly struct Int64ElementCodec : IElementCodec<long>
 {
+    public int ShortRunLength => 8;
+
+    public int MaxElementLength => MessagePackPrimitives.MaxInt64Length;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int UnsafeWriteElement(ref byte destination, long value) => MessagePackPrimitives.UnsafeWriteInt64(ref destination, value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public long ReadElement<TReadBuffer>(ref TReadBuffer buffer)
+        where TReadBuffer : struct, IReadBuffer
+#if NET9_0_OR_GREATER
+        , allows ref struct
+#endif
+        => buffer.ReadInt64();
+
     internal const int SerializeRegionElements = 2048; // * 9B = 18KB
 
     public void WriteElements<TWriteBuffer>(ref TWriteBuffer buffer, ReadOnlySpan<long> source)
@@ -2368,6 +2549,21 @@ internal readonly struct Int64ElementCodec : IElementCodec<long>
 /// a single pattern with no overflow test).</summary>
 internal readonly struct UInt64ElementCodec : IElementCodec<ulong>
 {
+    public int ShortRunLength => 8;
+
+    public int MaxElementLength => MessagePackPrimitives.MaxUInt64Length;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int UnsafeWriteElement(ref byte destination, ulong value) => MessagePackPrimitives.UnsafeWriteUInt64(ref destination, value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ulong ReadElement<TReadBuffer>(ref TReadBuffer buffer)
+        where TReadBuffer : struct, IReadBuffer
+#if NET9_0_OR_GREATER
+        , allows ref struct
+#endif
+        => buffer.ReadUInt64();
+
     internal const int SerializeRegionElements = 2048; // * 9B = 18KB
 
     public void WriteElements<TWriteBuffer>(ref TWriteBuffer buffer, ReadOnlySpan<ulong> source)
@@ -2616,6 +2812,22 @@ internal readonly struct UInt64ElementCodec : IElementCodec<ulong>
 /// </summary>
 internal readonly struct SingleElementCodec : IElementCodec<float>
 {
+    // past the first lane (4 elements): up to here the element loop is quicker than entering the lanes, both ways
+    public int ShortRunLength => 8;
+
+    public int MaxElementLength => MessagePackPrimitives.MaxFloat32Length;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int UnsafeWriteElement(ref byte destination, float value) => MessagePackPrimitives.UnsafeWriteSingle(ref destination, value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public float ReadElement<TReadBuffer>(ref TReadBuffer buffer)
+        where TReadBuffer : struct, IReadBuffer
+#if NET9_0_OR_GREATER
+        , allows ref struct
+#endif
+        => buffer.ReadSingle();
+
     internal const int SerializeRegionElements = 4096; // * 5B = 20KB
 
     public void WriteElements<TWriteBuffer>(ref TWriteBuffer buffer, ReadOnlySpan<float> source)
@@ -2858,6 +3070,23 @@ internal readonly struct SingleElementCodec : IElementCodec<float>
 /// <summary>float64 element core: same strategy as <see cref="SingleElementCodec"/> with 9-byte tokens.</summary>
 internal readonly struct DoubleElementCodec : IElementCodec<double>
 {
+    // past the first lane (2 elements): up to here the element loop is quicker than entering the lanes, both ways;
+    // from 4 on the decode lanes win, although writing would stay ahead element by element up to 7
+    public int ShortRunLength => 4;
+
+    public int MaxElementLength => MessagePackPrimitives.MaxFloat64Length;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int UnsafeWriteElement(ref byte destination, double value) => MessagePackPrimitives.UnsafeWriteDouble(ref destination, value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public double ReadElement<TReadBuffer>(ref TReadBuffer buffer)
+        where TReadBuffer : struct, IReadBuffer
+#if NET9_0_OR_GREATER
+        , allows ref struct
+#endif
+        => buffer.ReadDouble();
+
     internal const int SerializeRegionElements = 2048; // * 9B = 18KB
 
     public void WriteElements<TWriteBuffer>(ref TWriteBuffer buffer, ReadOnlySpan<double> source)
@@ -3085,6 +3314,21 @@ internal readonly struct DoubleElementCodec : IElementCodec<double>
 /// </summary>
 internal readonly struct BooleanElementCodec : IElementCodec<bool>
 {
+    public int ShortRunLength => 16;
+
+    public int MaxElementLength => 1;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int UnsafeWriteElement(ref byte destination, bool value) => MessagePackPrimitives.UnsafeWriteBoolean(ref destination, value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool ReadElement<TReadBuffer>(ref TReadBuffer buffer)
+        where TReadBuffer : struct, IReadBuffer
+#if NET9_0_OR_GREATER
+        , allows ref struct
+#endif
+        => buffer.ReadBoolean();
+
     internal const int SerializeRegionElements = 16384; // * 1B = 16KB
 
     public void WriteElements<TWriteBuffer>(ref TWriteBuffer buffer, ReadOnlySpan<bool> source)

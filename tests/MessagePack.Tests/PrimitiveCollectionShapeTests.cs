@@ -160,6 +160,35 @@ public class PrimitiveCollectionShapeTests
         }
     }
 
+    // ElementRun writes and reads a run below the codec's ShortRunLength inline and hands every longer run to
+    // WriteElements / ReadElements. Every length across that seam for every element type; the seam is read from
+    // the codec, so changing a codec's value moves the sweep with it.
+    [Fact]
+    public void ShortRuns_EveryLengthAcrossShortRunLength_MatchOracleAndRoundtrip()
+    {
+        AssertShortRuns<int, Int32ElementCodec>(IntPool);
+        AssertShortRuns<sbyte, SByteElementCodec>(SBytePool);
+        AssertShortRuns<short, Int16ElementCodec>(ShortPool);
+        AssertShortRuns<ushort, UInt16ElementCodec>(UShortPool);
+        AssertShortRuns<uint, UInt32ElementCodec>(UIntPool);
+        AssertShortRuns<long, Int64ElementCodec>(LongPool);
+        AssertShortRuns<ulong, UInt64ElementCodec>(ULongPool);
+        AssertShortRuns<float, SingleElementCodec>(FloatPool);
+        AssertShortRuns<double, DoubleElementCodec>(DoublePool);
+        AssertShortRuns<bool, BooleanElementCodec>(BoolPool);
+    }
+
+    static void AssertShortRuns<T, TCodec>(T[] pool)
+        where T : unmanaged
+        where TCodec : struct, IElementCodec<T>
+    {
+        int seam = default(TCodec).ShortRunLength;
+        for (int count = 0; count <= seam + 1; count++)
+        {
+            AssertAllShapes(Make(count, pool));
+        }
+    }
+
     // A fixint run breaking at every offset would only exercise int; for the fused
     // constant-stride decoders (float/double/bool) the analog is "one foreign token at
     // every offset within the 16-lane window" — the gate must fail and the scalar

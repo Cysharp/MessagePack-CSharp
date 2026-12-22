@@ -17,14 +17,14 @@ internal static class EnumElementCodec
 #endif
         where TUnderlying : unmanaged
     {
-        if (typeof(TUnderlying) == typeof(int)) default(Int32ElementCodec).WriteElements(ref buffer, MemoryMarshal.Cast<TUnderlying, int>(source));
-        else if (typeof(TUnderlying) == typeof(byte)) default(ByteElementCodec).WriteElements(ref buffer, MemoryMarshal.Cast<TUnderlying, byte>(source));
-        else if (typeof(TUnderlying) == typeof(sbyte)) default(SByteElementCodec).WriteElements(ref buffer, MemoryMarshal.Cast<TUnderlying, sbyte>(source));
-        else if (typeof(TUnderlying) == typeof(short)) default(Int16ElementCodec).WriteElements(ref buffer, MemoryMarshal.Cast<TUnderlying, short>(source));
-        else if (typeof(TUnderlying) == typeof(ushort)) default(UInt16ElementCodec).WriteElements(ref buffer, MemoryMarshal.Cast<TUnderlying, ushort>(source));
-        else if (typeof(TUnderlying) == typeof(uint)) default(UInt32ElementCodec).WriteElements(ref buffer, MemoryMarshal.Cast<TUnderlying, uint>(source));
-        else if (typeof(TUnderlying) == typeof(long)) default(Int64ElementCodec).WriteElements(ref buffer, MemoryMarshal.Cast<TUnderlying, long>(source));
-        else if (typeof(TUnderlying) == typeof(ulong)) default(UInt64ElementCodec).WriteElements(ref buffer, MemoryMarshal.Cast<TUnderlying, ulong>(source));
+        if (typeof(TUnderlying) == typeof(int)) default(Int32ElementCodec).WriteRun(ref buffer, MemoryMarshal.Cast<TUnderlying, int>(source));
+        else if (typeof(TUnderlying) == typeof(byte)) default(ByteElementCodec).WriteRun(ref buffer, MemoryMarshal.Cast<TUnderlying, byte>(source));
+        else if (typeof(TUnderlying) == typeof(sbyte)) default(SByteElementCodec).WriteRun(ref buffer, MemoryMarshal.Cast<TUnderlying, sbyte>(source));
+        else if (typeof(TUnderlying) == typeof(short)) default(Int16ElementCodec).WriteRun(ref buffer, MemoryMarshal.Cast<TUnderlying, short>(source));
+        else if (typeof(TUnderlying) == typeof(ushort)) default(UInt16ElementCodec).WriteRun(ref buffer, MemoryMarshal.Cast<TUnderlying, ushort>(source));
+        else if (typeof(TUnderlying) == typeof(uint)) default(UInt32ElementCodec).WriteRun(ref buffer, MemoryMarshal.Cast<TUnderlying, uint>(source));
+        else if (typeof(TUnderlying) == typeof(long)) default(Int64ElementCodec).WriteRun(ref buffer, MemoryMarshal.Cast<TUnderlying, long>(source));
+        else if (typeof(TUnderlying) == typeof(ulong)) default(UInt64ElementCodec).WriteRun(ref buffer, MemoryMarshal.Cast<TUnderlying, ulong>(source));
         else ThrowUnsupportedUnderlyingType();
     }
 
@@ -36,14 +36,14 @@ internal static class EnumElementCodec
 #endif
         where TUnderlying : unmanaged
     {
-        if (typeof(TUnderlying) == typeof(int)) default(Int32ElementCodec).ReadElements(ref buffer, MemoryMarshal.Cast<TUnderlying, int>(destination));
-        else if (typeof(TUnderlying) == typeof(byte)) default(ByteElementCodec).ReadElements(ref buffer, MemoryMarshal.Cast<TUnderlying, byte>(destination));
-        else if (typeof(TUnderlying) == typeof(sbyte)) default(SByteElementCodec).ReadElements(ref buffer, MemoryMarshal.Cast<TUnderlying, sbyte>(destination));
-        else if (typeof(TUnderlying) == typeof(short)) default(Int16ElementCodec).ReadElements(ref buffer, MemoryMarshal.Cast<TUnderlying, short>(destination));
-        else if (typeof(TUnderlying) == typeof(ushort)) default(UInt16ElementCodec).ReadElements(ref buffer, MemoryMarshal.Cast<TUnderlying, ushort>(destination));
-        else if (typeof(TUnderlying) == typeof(uint)) default(UInt32ElementCodec).ReadElements(ref buffer, MemoryMarshal.Cast<TUnderlying, uint>(destination));
-        else if (typeof(TUnderlying) == typeof(long)) default(Int64ElementCodec).ReadElements(ref buffer, MemoryMarshal.Cast<TUnderlying, long>(destination));
-        else if (typeof(TUnderlying) == typeof(ulong)) default(UInt64ElementCodec).ReadElements(ref buffer, MemoryMarshal.Cast<TUnderlying, ulong>(destination));
+        if (typeof(TUnderlying) == typeof(int)) default(Int32ElementCodec).ReadRun(ref buffer, MemoryMarshal.Cast<TUnderlying, int>(destination));
+        else if (typeof(TUnderlying) == typeof(byte)) default(ByteElementCodec).ReadRun(ref buffer, MemoryMarshal.Cast<TUnderlying, byte>(destination));
+        else if (typeof(TUnderlying) == typeof(sbyte)) default(SByteElementCodec).ReadRun(ref buffer, MemoryMarshal.Cast<TUnderlying, sbyte>(destination));
+        else if (typeof(TUnderlying) == typeof(short)) default(Int16ElementCodec).ReadRun(ref buffer, MemoryMarshal.Cast<TUnderlying, short>(destination));
+        else if (typeof(TUnderlying) == typeof(ushort)) default(UInt16ElementCodec).ReadRun(ref buffer, MemoryMarshal.Cast<TUnderlying, ushort>(destination));
+        else if (typeof(TUnderlying) == typeof(uint)) default(UInt32ElementCodec).ReadRun(ref buffer, MemoryMarshal.Cast<TUnderlying, uint>(destination));
+        else if (typeof(TUnderlying) == typeof(long)) default(Int64ElementCodec).ReadRun(ref buffer, MemoryMarshal.Cast<TUnderlying, long>(destination));
+        else if (typeof(TUnderlying) == typeof(ulong)) default(UInt64ElementCodec).ReadRun(ref buffer, MemoryMarshal.Cast<TUnderlying, ulong>(destination));
         else ThrowUnsupportedUnderlyingType();
     }
 
