@@ -7,19 +7,23 @@ on:
         description: "tag: git tag you want create. (sample v1.0.0)"
         required: true
       dry-run:
-        description: "dry-run: false = create release/nuget. true = never create release/nuget."
+        description: "Create and clean up a temporary tag and draft release without publishing to NuGet."
         required: true
-        default: false
+        default: true
         type: boolean
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 permissions:
-  actions: write
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
   # for unity. need update package.json from tag
   update-packagejson:
+    permissions:
+      contents: write
     uses: ./.github/workflows/_update-packagejson.yaml
     with:
       file-path: |
@@ -54,25 +58,43 @@ jobs:
           if-no-files-found: 'error' # default 'warn'
           retention-days: 1 # expire in 1 day
 
-  # create release and upload nuget
+  # Create the GitHub release and attach the same packages we publish.
   create-release:
     needs: [update-packagejson, build-dotnet]
+    permissions:
+      contents: write
     uses: ./.github/workflows/_create-release.yaml
     with:
       commit-id: ${{ needs.update-packagejson.outputs.sha }}
       dry-run: ${{ inputs.dry-run }}
-      nuget-push: true
       release-upload: true
       release-asset-path: |
         ./nuget/*.nupkg
         ./nuget/*.snupkg
       tag: ${{ inputs.tag }}
-    secrets: inherit
+
+  # NuGet Trusted Publishing checks the workflow file that requests the OIDC token.
+  publish-package:
+    needs: [update-packagejson, create-release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: Cysharp/Actions/.github/actions/publish-nuget@main
+        with:
+          artifact-name: nuget
+          user: ${{ secrets.NUGET_USER }}
+          version: ${{ needs.update-packagejson.outputs.normalized_tag }}
+          dry-run: ${{ inputs.dry-run }}
 
   # delete dry-run created git branch
   cleanup:
-    if: ${{ needs.update-packagejson.outputs.is-branch-created == 'true' }}
-    needs: [update-packagejson, create-release]
+    if: ${{ always() && needs.update-packagejson.outputs.is-branch-created == 'true' }}
+    needs: [update-packagejson, create-release, publish-package]
+    permissions:
+      contents: write
     uses: ./.github/workflows/_clean-packagejson-branch.yaml
     with:
       branch: ${{ needs.update-packagejson.outputs.branch-name }}
