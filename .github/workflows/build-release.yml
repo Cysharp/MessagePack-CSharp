@@ -30,7 +30,6 @@ jobs:
         ./src/MessagePack.UnityClient/Assets/Scripts/MessagePack/package.json
       tag: ${{ inputs.tag }}
       dry-run: ${{ inputs.dry-run }}
-      push-tag: true
 
   # for dotnet. Build nuget package
   build-dotnet:
