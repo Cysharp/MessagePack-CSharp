@@ -1,0 +1,109 @@
+name: Publish v2 packages to NuGet
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag at the v2.x tip, or auto to discover the version in a dry run."
+        required: true
+        default: auto
+        type: string
+      dry-run:
+        description: "Build, test and authenticate without publishing."
+        required: true
+        default: true
+        type: boolean
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.stage.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # Nerdbank.GitVersioning computes the patch version from history.
+          persist-credentials: false
+      - name: Validate release ref
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          if ($env:GITHUB_REF -cne 'refs/heads/v2.x') { throw 'Run this workflow on v2.x.' }
+          if ($env:DRY_RUN -eq 'true' -and $env:TAG -ceq 'auto') { exit 0 }
+          if ($env:TAG -cnotmatch '^v2\.5\.[0-9]+$') { throw 'Expected v2.5.x.' }
+          if ($env:DRY_RUN -ne 'true') {
+            $tagCommit = git rev-parse --verify "refs/tags/$env:TAG^{commit}"
+            if ($LASTEXITCODE -ne 0 -or $tagCommit -ne $env:GITHUB_SHA) {
+              throw 'The release tag must already point to this commit.'
+            }
+          }
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            6.0.x
+            8.0.300
+      - run: dotnet build MessagePack.sln -c Release -t:Build,Pack -p:PublicRelease=true
+      - run: dotnet test tests/MessagePack.Tests -c Release --no-build
+      - name: Stage the nine publishable packages
+        id: stage
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          $source = 'bin/Packages/Release'
+          $core = @(Get-ChildItem $source -File | Where-Object Name -CMatch '^MessagePack\.2\.5\.[0-9]+\.nupkg$')
+          if ($core.Count -ne 1) { throw 'Expected one stable MessagePack 2.5 package.' }
+          $version = $core[0].BaseName.Substring('MessagePack.'.Length)
+          if ($env:TAG -cne 'auto' -and $env:TAG -cne "v$version") { throw "Built v$version, requested $env:TAG." }
+          $ids = @(
+            'MessagePack', 'MessagePack.Annotations', 'MessagePackAnalyzer',
+            'MessagePack.AspNetCoreMvcFormatter', 'MessagePack.Experimental',
+            'MessagePack.ImmutableCollection', 'MessagePack.MSBuild.Tasks',
+            'MessagePack.ReactiveProperty', 'MessagePack.UnityShims'
+          )
+          New-Item -ItemType Directory -Path publish
+          foreach ($id in $ids) {
+            $base = "$source/$id.$version"
+            Copy-Item -LiteralPath "$base.nupkg" -Destination publish -ErrorAction Stop
+            if (Test-Path -LiteralPath "$base.snupkg") {
+              Copy-Item -LiteralPath "$base.snupkg" -Destination publish -ErrorAction Stop
+            }
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "Built v$version at $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nuget
+          path: publish/
+          if-no-files-found: error
+      # Keep mpc for its owner. Never pass this artifact to publish-nuget.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: generator
+          path: bin/Packages/Release/MessagePack.Generator.${{ steps.stage.outputs.version }}.*nupkg
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: Cysharp/Actions/.github/actions/publish-nuget@main
+        with:
+          artifact-name: nuget
+          user: ${{ secrets.NUGET_USER }}
+          version: ${{ needs.build.outputs.version }}
+          dry-run: ${{ inputs.dry-run }}
