@@ -27,6 +27,13 @@ internal static class CollectionReads<TWriteBuffer, TReadBuffer, T>
         }
 
         var result = new T[count];
+#if NET9_0_OR_GREATER
+        if (StringCollectionLoops<TWriteBuffer, TReadBuffer>.IsBuiltInString(f))
+        {
+            StringCollectionLoops<TWriteBuffer, TReadBuffer>.ReadStrings(ref buffer, Unsafe.As<string?[]>(result)); // see StringCollectionLoops
+            return result;
+        }
+#endif
         var span = result.AsSpan();
         for (int i = 0; i < span.Length; i++)
         {
