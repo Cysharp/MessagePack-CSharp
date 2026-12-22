@@ -2,9 +2,7 @@
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 using System;
-using MessagePack;
 using MessagePack.Resolvers;
-using Xunit;
 
 public class MessagePackSerializerOptionsTests
 {
@@ -46,6 +44,48 @@ public class MessagePackSerializerOptionsTests
         Assert.Throws<ArgumentOutOfRangeException>(() => MessagePackSerializerOptions.Standard.WithCompressionMinLength(-1));
         MessagePackSerializerOptions options = MessagePackSerializerOptions.Standard.WithCompressionMinLength(128);
         Assert.Equal(128, options.CompressionMinLength);
+    }
+
+    [Fact]
+    public void LoadType_SanityChecks_MaxTypeNameLength()
+    {
+        var options = MessagePackSerializerOptions.Standard.WithSecurity(
+            MessagePackSecurity.TrustedData.WithMaxTypeNameLength("System.Int32".Length));
+
+        Assert.Same(typeof(int), options.LoadType("System.Int32"));
+        Assert.Throws<MessagePackSerializationException>(() => options.LoadType("System.Int32[]"));
+
+        var zero = options.WithSecurity(options.Security.WithMaxTypeNameLength(0));
+        zero.ThrowIfTypeNameIsImplausible(string.Empty);
+        Assert.Throws<MessagePackSerializationException>(() => zero.LoadType("System.Int32"));
+    }
+
+    [Fact]
+    public void LoadType_SanityChecks_MaxTypeNameModifiers()
+    {
+        var options = MessagePackSerializerOptions.Standard.WithSecurity(
+            MessagePackSecurity.TrustedData.WithMaxTypeNameModifiers(1));
+
+        Assert.Equal(typeof(int[]), options.LoadType("System.Int32[]"));
+        Assert.Throws<MessagePackSerializationException>(() => options.LoadType("System.Int32[][]"));
+
+        var zero = options.WithSecurity(options.Security.WithMaxTypeNameModifiers(0));
+        Assert.Equal(typeof(int), zero.LoadType("System.Int32"));
+        Assert.Throws<MessagePackSerializationException>(() => zero.LoadType("System.Int32[]"));
+    }
+
+    [Fact]
+    public void LoadType_SanityChecks_MaxTypeNameBracketDepth()
+    {
+        var options = MessagePackSerializerOptions.Standard.WithSecurity(
+            MessagePackSecurity.UntrustedData.WithMaxTypeNameBracketDepth(1));
+
+        Assert.Equal(typeof(int[]), options.LoadType("System.Int32[]"));
+        Assert.Throws<MessagePackSerializationException>(() => options.LoadType("System.Collections.Generic.List`1[[System.Int32]]"));
+
+        var zero = options.WithSecurity(options.Security.WithMaxTypeNameBracketDepth(0));
+        Assert.Equal(typeof(int), zero.LoadType("System.Int32"));
+        Assert.Throws<MessagePackSerializationException>(() => zero.LoadType("System.Int32[]"));
     }
 
     [Fact]

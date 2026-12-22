@@ -5,10 +5,6 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Runtime.Serialization;
-using MessagePack;
-using MessagePack.Tests;
-using Xunit;
-using Xunit.Abstractions;
 
 public class MessagePackSecurityTests
 {
@@ -34,6 +30,32 @@ public class MessagePackSecurityTests
     }
 
     [Fact]
+    public void CopyConstructor()
+    {
+        MessagePackSecurity security = MessagePackSecurity.TrustedData
+            .WithHashCollisionResistant(!MessagePackSecurity.TrustedData.HashCollisionResistant)
+            .WithMaxTypeNameBracketDepth(1)
+            .WithMaxTypeNameLength(1)
+            .WithMaxTypeNameModifiers(1)
+            .WithMaximumDecompressedSize(1)
+            .WithMaximumObjectGraphDepth(1);
+
+        // Change one property and verify that the rest stay set.
+        MessagePackSecurity security2 = security.WithHashCollisionResistant(!security.HashCollisionResistant);
+        Assert.Equal(security.MaxTypeNameBracketDepth, security2.MaxTypeNameBracketDepth);
+        Assert.Equal(security.MaxTypeNameLength, security2.MaxTypeNameLength);
+        Assert.Equal(security.MaxTypeNameModifiers, security2.MaxTypeNameModifiers);
+        Assert.Equal(security.MaximumDecompressedSize, security2.MaximumDecompressedSize);
+        Assert.Equal(security.MaximumObjectGraphDepth, security2.MaximumObjectGraphDepth);
+
+        // Now change another property to verify the one property we changed also gets copied.
+        MessagePackSecurity security3 = MessagePackSecurity.TrustedData
+            .WithHashCollisionResistant(!MessagePackSecurity.TrustedData.HashCollisionResistant)
+            .WithMaxTypeNameLength(1);
+        Assert.Equal(!MessagePackSecurity.TrustedData.HashCollisionResistant, security3.HashCollisionResistant);
+    }
+
+    [Fact]
     public void WithHashCollisionResistant()
     {
         Assert.Same(MessagePackSecurity.TrustedData, MessagePackSecurity.TrustedData.WithHashCollisionResistant(false));
@@ -47,6 +69,30 @@ public class MessagePackSecurityTests
         Assert.Same(MessagePackSecurity.UntrustedData, MessagePackSecurity.UntrustedData.WithMaximumDecompressedSize(64 * 1024 * 1024));
         Assert.Throws<ArgumentOutOfRangeException>(() => MessagePackSecurity.UntrustedData.WithMaximumDecompressedSize(-1));
         Assert.Equal(1024, MessagePackSecurity.UntrustedData.WithMaximumDecompressedSize(1024).MaximumDecompressedSize);
+    }
+
+    [Fact]
+    public void WithMaxTypeNameLength()
+    {
+        Assert.Same(MessagePackSecurity.UntrustedData, MessagePackSecurity.UntrustedData.WithMaxTypeNameLength(MessagePackSecurity.UntrustedData.MaxTypeNameLength));
+        Assert.Throws<ArgumentOutOfRangeException>("maxTypeNameLength", () => MessagePackSecurity.UntrustedData.WithMaxTypeNameLength(-1));
+        Assert.Equal(8, MessagePackSecurity.UntrustedData.WithMaxTypeNameLength(8).MaxTypeNameLength);
+    }
+
+    [Fact]
+    public void WithMaxTypeNameModifiers()
+    {
+        Assert.Same(MessagePackSecurity.UntrustedData, MessagePackSecurity.UntrustedData.WithMaxTypeNameModifiers(MessagePackSecurity.UntrustedData.MaxTypeNameModifiers));
+        Assert.Throws<ArgumentOutOfRangeException>("maxTypeNameModifiers", () => MessagePackSecurity.UntrustedData.WithMaxTypeNameModifiers(-1));
+        Assert.Equal(8, MessagePackSecurity.UntrustedData.WithMaxTypeNameModifiers(8).MaxTypeNameModifiers);
+    }
+
+    [Fact]
+    public void WithMaxTypeNameBracketDepth()
+    {
+        Assert.Same(MessagePackSecurity.UntrustedData, MessagePackSecurity.UntrustedData.WithMaxTypeNameBracketDepth(MessagePackSecurity.UntrustedData.MaxTypeNameBracketDepth));
+        Assert.Throws<ArgumentOutOfRangeException>("maxTypeNameBracketDepth", () => MessagePackSecurity.UntrustedData.WithMaxTypeNameBracketDepth(-1));
+        Assert.Equal(8, MessagePackSecurity.UntrustedData.WithMaxTypeNameBracketDepth(8).MaxTypeNameBracketDepth);
     }
 
     [Fact]

@@ -31,6 +31,9 @@ namespace MessagePack
             HashCollisionResistant = false,
             MaximumObjectGraphDepth = 500,
             MaximumDecompressedSize = int.MaxValue,
+            MaxTypeNameLength = 64 * 1024,
+            MaxTypeNameModifiers = 32,
+            MaxTypeNameBracketDepth = 64,
         };
 
         /// <summary>
@@ -41,6 +44,9 @@ namespace MessagePack
             HashCollisionResistant = true,
             MaximumObjectGraphDepth = 500,
             MaximumDecompressedSize = DefaultUntrustedDataMaximumDecompressedSize,
+            MaxTypeNameLength = 8 * 1024,
+            MaxTypeNameModifiers = 32,
+            MaxTypeNameBracketDepth = 64,
         };
 
         private static readonly SipHash Hash = new();
@@ -75,6 +81,9 @@ namespace MessagePack
             this.HashCollisionResistant = copyFrom.HashCollisionResistant;
             this.MaximumObjectGraphDepth = copyFrom.MaximumObjectGraphDepth;
             this.MaximumDecompressedSize = copyFrom.MaximumDecompressedSize;
+            this.MaxTypeNameLength = copyFrom.MaxTypeNameLength;
+            this.MaxTypeNameBracketDepth = copyFrom.MaxTypeNameBracketDepth;
+            this.MaxTypeNameModifiers = copyFrom.MaxTypeNameModifiers;
         }
 
         /// <summary>
@@ -104,6 +113,32 @@ namespace MessagePack
         /// </summary>
         /// <value>The default value is <see cref="int.MaxValue"/> for <see cref="TrustedData"/> and 64MB for <see cref="UntrustedData"/>.</value>
         public int MaximumDecompressedSize { get; private set; } = int.MaxValue;
+
+        /// <summary>
+        /// Gets the longest type name that the default implementation of <see cref="MessagePackSerializerOptions.LoadType(string)"/>
+        /// will give to <see cref="Type.GetType(string, bool)"/>.
+        /// </summary>
+        /// <remarks>
+        /// Assembly-qualified names of constructed generic types repeat the full assembly name for every type argument, so real names can run to a few thousand characters.
+        /// The nesting limits are what bound the cost of resolving a name; this limit only bounds how wide a name can be.
+        /// </remarks>
+        public int MaxTypeNameLength { get; private set; }
+
+        /// <summary>
+        /// Gets the most array, pointer and by-ref modifiers that a type name may carry in total, across the type and all its generic type arguments.
+        /// </summary>
+        /// <remarks>
+        /// The count is conservative: <c>[*]</c> counts twice, and these characters are counted wherever they appear in the name.
+        /// </remarks>
+        public int MaxTypeNameModifiers { get; private set; }
+
+        /// <summary>
+        /// Gets the deepest nesting of square brackets that a type name may have.
+        /// </summary>
+        /// <remarks>
+        /// An assembly-qualified generic type argument opens two brackets per level of nesting (<c>List`1[[...]]</c>), so this allows 32 such levels.
+        /// </remarks>
+        public int MaxTypeNameBracketDepth { get; private set; }
 
         /// <summary>
         /// Gets a copy of these options with the <see cref="MaximumObjectGraphDepth"/> property set to a new value.
@@ -159,6 +194,75 @@ namespace MessagePack
             var clone = this.Clone();
             clone.HashCollisionResistant = hashCollisionResistant;
             return clone;
+        }
+
+        /// <summary>
+        /// Gets a copy of these options with the <see cref="MaxTypeNameLength"/> property set to a new value.
+        /// </summary>
+        /// <param name="maxTypeNameLength">The new value for the <see cref="MaxTypeNameLength"/> property. Must not be negative.</param>
+        /// <returns>The new instance; or the original if the value is unchanged.</returns>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown if <paramref name="maxTypeNameLength"/> is negative.</exception>
+        public MessagePackSecurity WithMaxTypeNameLength(int maxTypeNameLength)
+        {
+            if (maxTypeNameLength < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(maxTypeNameLength));
+            }
+
+            if (this.MaxTypeNameLength == maxTypeNameLength)
+            {
+                return this;
+            }
+
+            var result = this.Clone();
+            result.MaxTypeNameLength = maxTypeNameLength;
+            return result;
+        }
+
+        /// <summary>
+        /// Gets a copy of these options with the <see cref="MaxTypeNameModifiers"/> property set to a new value.
+        /// </summary>
+        /// <param name="maxTypeNameModifiers">The new value for the <see cref="MaxTypeNameModifiers"/> property. Must not be negative.</param>
+        /// <returns>The new instance; or the original if the value is unchanged.</returns>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown if <paramref name="maxTypeNameModifiers"/> is negative.</exception>
+        public MessagePackSecurity WithMaxTypeNameModifiers(int maxTypeNameModifiers)
+        {
+            if (maxTypeNameModifiers < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(maxTypeNameModifiers));
+            }
+
+            if (this.MaxTypeNameModifiers == maxTypeNameModifiers)
+            {
+                return this;
+            }
+
+            var result = this.Clone();
+            result.MaxTypeNameModifiers = maxTypeNameModifiers;
+            return result;
+        }
+
+        /// <summary>
+        /// Gets a copy of these options with the <see cref="MaxTypeNameBracketDepth"/> property set to a new value.
+        /// </summary>
+        /// <param name="maxTypeNameBracketDepth">The new value for the <see cref="MaxTypeNameBracketDepth"/> property. Must not be negative.</param>
+        /// <returns>The new instance; or the original if the value is unchanged.</returns>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown if <paramref name="maxTypeNameBracketDepth"/> is negative.</exception>
+        public MessagePackSecurity WithMaxTypeNameBracketDepth(int maxTypeNameBracketDepth)
+        {
+            if (maxTypeNameBracketDepth < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(maxTypeNameBracketDepth));
+            }
+
+            if (this.MaxTypeNameBracketDepth == maxTypeNameBracketDepth)
+            {
+                return this;
+            }
+
+            var result = this.Clone();
+            result.MaxTypeNameBracketDepth = maxTypeNameBracketDepth;
+            return result;
         }
 
         /// <summary>
