@@ -15,11 +15,6 @@ on:
         description: "true to simularate commit but not push change."
         required: true
         type: boolean
-      push-tag:
-        description: "true = push tag. false = no push tag."
-        required: false
-        type: boolean
-        default: true
     outputs:
       sha:
         description: "Git commit sha after package.json has changed."
@@ -42,6 +37,9 @@ jobs:
       tag: ${{ steps.trim.outputs.tag }}
       normalized_tag: ${{ steps.trim.outputs.normalized_tag }}
     steps:
+      - name: Require the v3 release branch for publishing
+        if: ${{ !inputs.dry-run }}
+        run: test "$GITHUB_REF" = refs/heads/v3.x
       - name: tag must begin with v
         run: |
           input_tag="${{ inputs.tag }}"
@@ -143,20 +141,14 @@ jobs:
             echo "sha=$(git rev-parse HEAD)" | tee -a "$GITHUB_OUTPUT"
             echo "is-branch-created=${{ inputs.dry-run }}" | tee -a "$GITHUB_OUTPUT"
           else
-            echo "sha=" | tee -a "$GITHUB_OUTPUT"
+            echo "sha=$(git rev-parse HEAD)" | tee -a "$GITHUB_OUTPUT"
             echo "is-branch-created=false" | tee -a "$GITHUB_OUTPUT"
           fi
 
-      - name: Create Tag
-        if: ${{ steps.check_update.outputs.changed == '1' && inputs.push-tag }}
-        run: git tag ${{ inputs.tag }}
-
-      - name: Push changes
+      # The release job tags the tested commit after the build succeeds.
+      - name: Push the Unity version update to v3.x
         if: ${{ !inputs.dry-run && steps.check_update.outputs.changed == '1' }}
-        uses: ad-m/github-push-action@master
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }} # auto generated token
-          tags: ${{ inputs.push-tag }}
+        run: git push origin HEAD:refs/heads/v3.x
 
       - name: Push changes (dry-run)
         if: ${{ inputs.dry-run && steps.check_update.outputs.changed == '1' }}
