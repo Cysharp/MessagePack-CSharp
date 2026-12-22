@@ -269,6 +269,57 @@ public class SerializableMemberTypeAnalyzerTest
     }
 
     [Fact]
+    public async Task DataContractCollectionMemberType_IsCheckedByItsElements()
+    {
+        // [DataContract] on a collection class claims nothing: the type is written as its elements
+        var diagnostics = await RunAnalyzerAsync("""
+            using MessagePack;
+            using System.Collections.Generic;
+            using System.Runtime.Serialization;
+            [MessagePackObject]
+            public class Holder
+            {
+                [Key(0)] public Served Ok { get; set; }
+                [Key(1)] public Unserved Bad { get; set; }
+            }
+            [DataContract]
+            public class Served : List<int> { }
+            [DataContract]
+            public class Unserved : List<Plain> { }
+            public class Plain { public int X { get; set; } }
+            """);
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Contains("'Plain'", diagnostic.GetMessage());
+    }
+
+    [Fact]
+    public async Task DataContractEnumerableNoCollectionFormatterServes_Silent()
+    {
+        // no parameterless-constructor-plus-ICollection or collection-accepting constructor: the reflection tail
+        // serves the [DataContract] object
+        var diagnostics = await RunAnalyzerAsync("""
+            using MessagePack;
+            using System.Collections;
+            using System.Collections.Generic;
+            using System.Runtime.Serialization;
+            [MessagePackObject]
+            public class Holder
+            {
+                [Key(0)] public Contracted Value { get; set; }
+            }
+            [DataContract]
+            public class Contracted : IEnumerable<Plain>
+            {
+                [DataMember(Order = 0)] public int X { get; set; }
+                public IEnumerator<Plain> GetEnumerator() => null;
+                IEnumerator IEnumerable.GetEnumerator() => null;
+            }
+            public class Plain { public int X { get; set; } }
+            """);
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
     public async Task KnownType_Silent()
     {
         var diagnostics = await RunAnalyzerAsync("""

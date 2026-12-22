@@ -26,4 +26,13 @@ public class TrimmedGeneratedOpenGenericTests
         Assert.Equal(TrimColor.Green, back.First);
         Assert.Equal("a", back.Second);
     }
+
+    // the definition a type-level [MessagePackFormatter] names, closed the same way
+    [Fact]
+    public void FormatterNamedByAnAttributeOnTheGenericType()
+    {
+        var bytes = Trimmed.Serialize(new TrimAttributeBox<TrimColor> { Value = TrimColor.Green }, Chains.WithoutReflection);
+        Assert.Equal(new byte[] { 0x92, 0x01, 0x63 }, bytes);
+        Assert.Equal(TrimColor.Green, Trimmed.Deserialize<TrimAttributeBox<TrimColor>>(bytes, Chains.WithoutReflection)!.Value);
+    }
 }

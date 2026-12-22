@@ -36,6 +36,32 @@ public class BufferEntryTests
         Assert.Equal(0, readBuffer.BytesRemaining); // exactly the three values consumed
     }
 
+    // What v3's Deserialize<T>(bytes, out int bytesRead) was for: one value out of a buffer that goes on, and where it
+    // ended. The buffer keeps the position (as System.Text.Json's Deserialize(ref Utf8JsonReader) leaves it in the
+    // reader), so the caller can step over bytes of its own protocol between the values.
+    [Fact]
+    public void RawBuffer_OneValue_AndWhereItEnded()
+    {
+        var options = MessagePackSerializerOptions.DefaultAot;
+        byte[] first = MessagePackSerializer.Serialize(new string('a', 100), options);
+        byte[] data = [.. first, 0xFF, 0xFF, .. MessagePackSerializer.Serialize(7, options)]; // two bytes that are not MessagePack's
+
+        ReadOnlySpan<byte> rest = data;
+        Assert.Equal(new string('a', 100), ReadOne<string>(ref rest, options));
+        Assert.Equal(data.Length - first.Length, rest.Length);
+        rest = rest.Slice(2);
+        Assert.Equal(7, ReadOne<int>(ref rest, options));
+        Assert.True(rest.IsEmpty);
+
+        static T ReadOne<T>(ref ReadOnlySpan<byte> source, MessagePackSerializerOptions options)
+        {
+            var buffer = new ReadOnlySpanReadBuffer(source);
+            var value = MessagePackSerializer.Deserialize<ReadOnlySpanReadBuffer, T>(ref buffer, options);
+            source = source.Slice((int)buffer.BytesConsumed);
+            return value;
+        }
+    }
+
     [Fact]
     public void RawBuffer_MatchesByteArrayEntryWire()
     {

@@ -296,13 +296,23 @@ public sealed record TypeParseResult(
 /// A type-level [MessagePackFormatter]: the generated factory serves this type through the attribute-directed
 /// construction, ahead of any generated object formatter (v3's AttributeFormatterResolver priority,
 /// decided at compile time), and registers it into SourceGeneratedFormatterFactory via the module initializer.
-/// Only closed, accessible, non-opted-out types get here; the rest are MsgPack014 (no runtime tier serves them).
+/// Only accessible, non-opted-out types get here; the rest are MsgPack014 (no runtime tier serves them).
+/// A generic type (OpenTypeOf set) registers by its definition: a factory serves every instantiation, and a formatter
+/// (OpenFormatterTypeOf, generic over the buffer pair and then the type's own parameters) is closed like a generated
+/// generic formatter, statically for the instantiations the harvest finds and by the registry for the rest.
 /// </summary>
 public sealed record AttributeFormatterTypeModel(
     string FullTypeName,
     // TypeHash.Of the type: the bucket key of the generated factory's dispatch
     uint TypeHash,
-    CustomFormatterModel Custom);
+    // a generic type with a formatter (not a factory) carries neither expression: the formatter is closed per instantiation
+    CustomFormatterModel Custom,
+    // a generic type: its unbound typeof form (global::Ns.Box<>), the key HarvestedGenericModel.OpenTypeOf joins on
+    string OpenTypeOf = "",
+    // a generic type directed at a formatter: the formatter's unbound typeof form (global::Ns.BoxFormatter<,,>) and its
+    // name without type arguments, for the closed constructions
+    string OpenFormatterTypeOf = "",
+    string OpenFormatterReference = "");
 
 public sealed record AttributeFormatterParseResult(
     AttributeFormatterTypeModel? Model,

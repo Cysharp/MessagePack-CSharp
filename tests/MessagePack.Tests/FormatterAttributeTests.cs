@@ -279,16 +279,20 @@ public class FormatterAttributeTests
     }
 
     [Fact]
-    public void Generator_TypeLevel_GenericType_ReportsUMP014()
+    public void Generator_TypeLevel_TypeNestedInAGenericType_ReportsUMP014()
     {
         // no runtime tier serves what the generator stands down from — the stand-down is a diagnostic now
+        // (a generic type itself is registered by its definition: GenericTypeFormatterAttributeTests)
         var (result, _) = RunGenerator("""
             using MessagePack;
             using MessagePack.Formatters;
 
-            [MessagePackFormatter(typeof(DotNetOptimizedFormatterFactory))]
-            public class Probe<T>
+            public class Outer<T>
             {
+                [MessagePackFormatter(typeof(DotNetOptimizedFormatterFactory))]
+                public class Probe
+                {
+                }
             }
             """);
         Assert.Contains(result.Diagnostics, d => d.Id == "MsgPack014");

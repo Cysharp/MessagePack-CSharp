@@ -101,7 +101,10 @@ public sealed class FormatterAttributeTypeAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            if (Validate(target, argumentCount, context.Compilation) is { } reason)
+            // on a generic type the formatter is generic over the buffer pair and the type's own parameters
+            // (typeof(BoxFormatter<,,>) for Box<T>); the generator's MsgPack012 checks the rest of that shape
+            var valueArity = context.Symbol is INamedTypeSymbol { IsGenericType: true } annotatedType ? annotatedType.TypeParameters.Length : 0;
+            if (Validate(target, argumentCount, context.Compilation, valueArity) is { } reason)
             {
                 var location = attribute.ApplicationSyntaxReference?.GetSyntax().GetLocation() ?? context.Symbol.Locations.FirstOrDefault() ?? Location.None;
                 context.ReportDiagnostic(Diagnostic.Create(Rule, location, target.ToDisplayString(), reason));
@@ -109,7 +112,7 @@ public sealed class FormatterAttributeTypeAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    static string? Validate(INamedTypeSymbol target, int argumentCount, Compilation compilation)
+    static string? Validate(INamedTypeSymbol target, int argumentCount, Compilation compilation, int valueArity)
     {
         // the base class itself counts as "factory-shaped" so it gets the abstract message instead of the neither-form
         // one
@@ -148,9 +151,11 @@ public sealed class FormatterAttributeTypeAnalyzer : DiagnosticAnalyzer
         {
             return "it is neither a MessagePackFormatterFactory nor an IMessagePackFormatter implementation";
         }
-        if (!target.IsUnboundGenericType || definition.TypeParameters.Length != 2)
+        if (!target.IsUnboundGenericType || definition.TypeParameters.Length != 2 + valueArity)
         {
-            return "pass a formatter as an unbound generic over the buffer pair (typeof(MyFormatter<,>)), or use a MessagePackFormatterFactory";
+            return valueArity == 0
+                ? "pass a formatter as an unbound generic over the buffer pair (typeof(MyFormatter<,>)), or use a MessagePackFormatterFactory"
+                : $"pass the formatter of a generic type as an unbound generic over the buffer pair and the type's own type parameters (typeof(MyFormatter<{new string(',', valueArity + 1)}>)), or use a MessagePackFormatterFactory";
         }
         return CheckConstructor(definition, argumentCount, compilation);
     }

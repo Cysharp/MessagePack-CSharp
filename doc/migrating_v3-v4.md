@@ -49,6 +49,7 @@ Unchanged: `[MessagePackObject]`, `[Key]`, `[IgnoreMember]`, `[SerializationCons
 | `[Union(0, typeof(Dog))]` | `[UnionTag(typeof(Dog), 0)]` or `[UnionTag<Dog>(0)]`. The root type also needs `[MessagePackObject]`. |
 | `[Union(0, "Assembly.Qualified.Name")]` | Removed. Use `typeof`. |
 | `[MessagePackFormatter(typeof(MyFormatter))]` | Names a factory or an open generic formatter: `typeof(MyFormatterFactory)` / `typeof(MyFormatter<,>)`. The property is `FactoryType`. |
+| `[MessagePackFormatter(typeof(BoxFormatter<>))]` on a generic type `Box<T>` | `typeof(BoxFormatter<,,>)`: the two buffers, then the type's own type parameters. Or a factory, which is asked for every `Box<T>`. Since 4.2; 4.0 and 4.1 report MsgPack014 and need the factory composed into the options. |
 | `[MessagePackAssumedFormattable(typeof(T))]` | `[assembly: MessagePackKnownType(typeof(T))]` |
 | `[MessagePackKnownFormatter]`, `[ExcludeFormatterFromSourceGeneratedResolver]`, `[GeneratedMessagePackResolver]`, `[CompositeResolver]` | Remove. Generated formatters register themselves. |
 | An attribute derived from `MessagePackObjectAttribute` | `MessagePackObjectAttribute` is sealed. Apply `[MessagePackObject]` directly. |
@@ -103,7 +104,7 @@ A generic `[MessagePackObject]` type from another assembly is prepared only by t
 | v3 | v4 |
 |---|---|
 | `Deserialize<T>(ReadOnlyMemory<byte>)` | `Deserialize<T>(memory.Span)` |
-| `Deserialize<T>(bytes, out int bytesRead)` | Removed. For several messages on one stream use `DeserializeMessagesAsync`. |
+| `Deserialize<T>(bytes, out int bytesRead)` | Removed. Read the value from a buffer, which keeps the position: `var buffer = new ReadOnlySpanReadBuffer(span);`, `MessagePackSerializer.Deserialize<ReadOnlySpanReadBuffer, T>(ref buffer, options)`, then `buffer.BytesConsumed`. On `netstandard` and Unity: `MessagePackReader`, `reader.Deserialize<T>(options)` and `reader.BytesConsumed`. Neither accepts options with compression or framing. For several messages on one stream use `DeserializeMessagesAsync`. |
 | `MessagePackStreamReader` | `DeserializeMessagesAsync` / `DeserializeElementsAsync` |
 | `Serialize(ref writer, value, options)` | `writer.Serialize(value, options)` |
 | `Deserialize<T>(ref reader, options)` | `reader.Deserialize<T>(options)` |
@@ -227,6 +228,8 @@ Nothing here is a compile error. Check each item against your types and your sto
 | `MaxDepth` is 500. | `options with { MaxDepth = ... }` |
 | `System.Type` and `ExpandoObject` are no longer on the default chain. | Compose `TypeFormatterFactory` / `ExpandoObjectFormatterFactory` before `Default`. Both are `[Obsolete]`: trusted data only. |
 | A non-generic class derived from `List<T>`, `Collection<T>`, `Dictionary<K, V>` etc. is written through its generic interface (elements by their declared type). v3 wrote each element as `object`. | Usually nothing. To keep v3's form, put `[MessagePackFormatter(typeof(NonGenericListFormatterFactory<MyList>))]` on the class. |
+| A collection class that carries `[DataContract]` (`[DataContract] class Tags : List<string>`) is written as its elements, as in v3. In 4.0 and 4.1 it was treated as an object unless it was the type of a `[MessagePackObject]` member: with no `[DataMember]` members it was written as an empty array and read v3 data as an empty collection, without an error. | Use 4.2 or later. On 4.0 and 4.1, remove `[DataContract]`, or name the collection formatter on the class: `[MessagePackFormatter(typeof(GenericCollectionFormatterFactory<string, Tags>))]`, or `GenericDictionaryFormatterFactory<TKey, TValue, TDictionary>` for a dictionary. |
+| The same class with `[MessagePackObject]` does not compile: MsgPack001 reports its inherited members, such as `Count`. v3 accepted the attribute on a generic collection class and wrote the elements. | Remove `[MessagePackObject]`. A collection class needs no attribute. |
 | Strings in `object` slots do not go through a custom `string` formatter or string interning. | None. |
 
 ### Object construction
@@ -244,6 +247,9 @@ Nothing here is a compile error. Check each item against your types and your sto
 
 | Change | What to do |
 |---|---|
+| `Serialize` and `Deserialize` do not wrap exceptions. v3 wrapped every failure in `MessagePackSerializationException`, with the cause as `InnerException`. In v4 a type with no formatter throws `InvalidOperationException`, and an exception thrown by a formatter reaches the caller as it is. Malformed or truncated data still throws `MessagePackSerializationException`. | Review each `catch (MessagePackSerializationException)`. Where callers depend on that type, throw it from your own formatters. |
+| A `[MessagePackObject(true)]` type with a base type writes the base type's members first. v3's generated formatter wrote the derived type's members first (its run-time formatter, used without the source generator, wrote the base type's first). | Nothing for reading: both versions match keys by name. The bytes differ, so do not compare or hash serialized output across versions. |
+| `[DataContract]` types without `[MessagePackObject]` get no generated formatter. v3 emitted IL for them at run time; v4 serves them through reflection, and not under `DefaultAot`. | Add `[MessagePackObject]`, and `[Key]` values that match the `[DataMember]` ones, for a generated formatter and Native AOT. `[DataContract]` can stay for other serializers. |
 | Dictionaries and sets are created with a hash-flooding-resistant comparer and keep it after deserialization. | For trusted data: `new MessagePackFormatterResolver(factory) { HashFloodingResistant = false }`. |
 | A key type the library cannot hash itself (a tuple, `KeyValuePair`, a type of your own) is accepted and hashes with its own `GetHashCode`. v3's `UntrustedData` refused such a key with `TypeAccessException`. | Give the collection a comparer of your own, or do not key untrusted data by such a type. |
 | `StringInterningFormatter` is replaced by `StringInterningFormatterFactory`. The pool belongs to the factory instance and holds strong references. | Compose it before `Default`, share the factory instance to share the pool, and call `Clear()` to empty it. |

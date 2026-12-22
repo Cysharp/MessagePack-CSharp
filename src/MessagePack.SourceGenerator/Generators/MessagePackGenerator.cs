@@ -304,7 +304,7 @@ public sealed class MessagePackGenerator : IIncrementalGenerator
             foreach (var serializable in serializables)
             {
                 var hintName = rootHints.Add(serializable.HintName) ? serializable.HintName : HintNames.WithHash(serializable.HintName);
-                spc.AddSource($"{hintName}.g.cs", FactoryEmitter.EmitSerializableFactory(serializable, allModels));
+                spc.AddSource($"{hintName}.g.cs", FactoryEmitter.EmitSerializableFactory(serializable, allModels, attributes));
             }
 
             if (allModels.Length > 0 || attributes.Length > 0 || surrogates.Length > 0)
