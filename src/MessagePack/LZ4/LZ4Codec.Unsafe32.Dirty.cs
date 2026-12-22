@@ -707,9 +707,11 @@ _last_literals:
 
                         xxx_ref = dst_cpy - (*(ushort*)src_p);
                         src_p += 2;
-                        if (xxx_ref < dst)
+                        if (xxx_ref < dst || xxx_ref >= dst_cpy)
                         {
-                            goto _output_error; // Error : offset outside destination buffer
+                            // Error : offset outside destination buffer, or offset 0.
+                            // An offset of 0 would copy bytes the decoder has not written yet.
+                            goto _output_error;
                         }
 
                         // get matchlength
@@ -771,17 +773,16 @@ _last_literals:
                                 goto _output_error; // Error : last 5 bytes must be literals
                             }
 
+                            // The match can already be within COPYLENGTH bytes of the end of the output here,
+                            // so the bound is tested before each 8-byte copy, as the 64-bit decoder does.
+                            while (dst_p < dst_COPYLENGTH)
                             {
-                                do
-                                {
-                                    *(uint*)dst_p = *(uint*)xxx_ref;
-                                    dst_p += 4;
-                                    xxx_ref += 4;
-                                    *(uint*)dst_p = *(uint*)xxx_ref;
-                                    dst_p += 4;
-                                    xxx_ref += 4;
-                                }
-                                while (dst_p < dst_COPYLENGTH);
+                                *(uint*)dst_p = *(uint*)xxx_ref;
+                                dst_p += 4;
+                                xxx_ref += 4;
+                                *(uint*)dst_p = *(uint*)xxx_ref;
+                                dst_p += 4;
+                                xxx_ref += 4;
                             }
 
                             while (dst_p < dst_cpy)
