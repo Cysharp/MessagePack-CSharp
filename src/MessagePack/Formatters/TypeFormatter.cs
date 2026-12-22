@@ -33,12 +33,14 @@ public sealed partial class TypeFormatter<TWriteBuffer, TReadBuffer> : IMessageP
             return;
         }
 
-        // the same cap the typeless loader puts in front of Type.GetType: the name parser is recursive in the nesting
-        // of generic arguments, and no real type name is this long
+        // the same caps the typeless loader puts in front of Type.GetType: the name parser is recursive in the nesting
+        // of generic arguments, the runtime keeps a type for every array, pointer or by-ref modifier, and no real type
+        // name is this long or this nested
         if (name.Length > MaxTypeNameLength)
         {
             throw new MessagePackSerializationException($"Type name is implausibly long ({name.Length} chars; up to {MaxTypeNameLength} are accepted).");
         }
+        TypelessTypeNames.ThrowIfNestingIsImplausible(name);
 
         // no Try variant exists for Type.GetType, so this is the one catch-based wrap
         Type? type;
