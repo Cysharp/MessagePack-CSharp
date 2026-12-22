@@ -1,10 +1,12 @@
 # Migrating from MessagePack v3 to v4
 
-Before you migrate, note that as of December 2026 there are three options:
+We recommend migrating to MessagePack for C# v4 whenever possible. All new features, performance improvements, and ongoing development are focused on v4.
 
-* Stay on v3: no new features, but the maintainers (@AArnott / @neuecc) keep providing security updates
-* Move to [Nerdbank.MessagePack](https://github.com/AArnott/Nerdbank.MessagePack/): a new MessagePack serializer designed by maintainer @AArnott
-* Move to MessagePack for C# v4: feature-compatible and wire-compatible with v3, redesigned by maintainer @neuecc
+As of December 2026, there are three options:
+
+* **Move to MessagePack for C# v4 (recommended)** — Feature-compatible and wire-compatible with v3, redesigned by maintainer @neuecc.
+* **Stay on v3 temporarily** — If you cannot migrate yet, the maintainers (@AArnott / @neuecc) will continue to provide security fixes for the latest v3 release until **December 31, 2027**. No new features are planned. See the [Security Policy](../SECURITY.md#supported-versions) for details.
+* **Move to [Nerdbank.MessagePack](https://github.com/AArnott/Nerdbank.MessagePack/)** — A new MessagePack serializer designed by maintainer @AArnott.
 
 This document explains how to migrate from v3 to v4.
 
