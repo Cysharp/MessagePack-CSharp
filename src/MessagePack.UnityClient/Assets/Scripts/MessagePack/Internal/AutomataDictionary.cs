@@ -34,6 +34,7 @@ namespace MessagePack.Internal
         public void Add(string str, int value)
         {
             ReadOnlySpan<byte> bytes = Encoding.UTF8.GetBytes(str);
+            var byteLength = bytes.Length;
             AutomataNode node = this.root;
 
             while (bytes.Length > 0)
@@ -42,7 +43,7 @@ namespace MessagePack.Internal
 
                 if (bytes.Length == 0)
                 {
-                    node = node.Add(key, value, str);
+                    node = node.Add(key, value, str, byteLength);
                 }
                 else
                 {
@@ -56,13 +57,16 @@ namespace MessagePack.Internal
         public bool TryGetValue(ReadOnlySpan<byte> bytes, out int value)
         {
             AutomataNode? node = this.root;
+            var byteLength = bytes.Length;
 
             while (bytes.Length > 0 && node != null)
             {
                 node = node.SearchNext(ref bytes);
             }
 
-            if (node == null)
+            // A chunk shorter than 8 bytes does not carry its own length ("role" and "role\0" give the same chunk value),
+            // so a node that holds a value is only a match for a key of the same length.
+            if (node == null || (node.Value != -1 && node.KeyByteLength != byteLength))
             {
                 value = -1;
                 return false;
@@ -136,7 +140,15 @@ namespace MessagePack.Internal
 
         public void EmitMatch(ILGenerator il, LocalBuilder bytesSpan, LocalBuilder key, Action<KeyValuePair<string?, int>> onFound, Action onNotFound)
         {
-            this.root.EmitSearchNext(il, bytesSpan, key, onFound, onNotFound);
+            // keyLength = bytesSpan.Length;
+            // The search consumes bytesSpan, and a chunk shorter than 8 bytes does not carry its own length
+            // ("role" and "role\0" give the same chunk value), so every match is confirmed against the length of the whole key.
+            LocalBuilder keyLength = il.DeclareLocal(typeof(int));
+            il.EmitLdloca(bytesSpan);
+            il.EmitCall(typeof(ReadOnlySpan<byte>).GetRuntimeProperty(nameof(ReadOnlySpan<byte>.Length))!.GetMethod!);
+            il.EmitStloc(keyLength);
+
+            this.root.EmitSearchNext(il, bytesSpan, key, keyLength, onFound, onNotFound);
         }
 
 #endif
@@ -147,6 +159,7 @@ namespace MessagePack.Internal
             internal ulong Key;
             internal int Value;
             internal string? OriginalKey;
+            internal int KeyByteLength;
 #pragma warning restore SA1401 // Fields should be private
 
             private AutomataNode[] nexts;
@@ -194,11 +207,12 @@ namespace MessagePack.Internal
                 }
             }
 
-            public AutomataNode Add(ulong key, int value, string originalKey)
+            public AutomataNode Add(ulong key, int value, string originalKey, int keyByteLength)
             {
                 AutomataNode v = this.Add(key);
                 v.Value = value;
                 v.OriginalKey = originalKey;
+                v.KeyByteLength = keyByteLength;
                 return v;
             }
 
@@ -286,7 +300,7 @@ namespace MessagePack.Internal
 #if !NET_STANDARD_2_0
 
             // SearchNext(ref ReadOnlySpan<byte> bytes)
-            public void EmitSearchNext(ILGenerator il, LocalBuilder bytesSpan, LocalBuilder key, Action<KeyValuePair<string?, int>> onFound, Action onNotFound)
+            public void EmitSearchNext(ILGenerator il, LocalBuilder bytesSpan, LocalBuilder key, LocalBuilder keyLength, Action<KeyValuePair<string?, int>> onFound, Action onNotFound)
             {
                 // key = AutomataKeyGen.GetKey(ref bytesSpan);
                 il.EmitLdloca(bytesSpan);
@@ -294,10 +308,10 @@ namespace MessagePack.Internal
                 il.EmitStloc(key);
 
                 // match children.
-                EmitSearchNextCore(il, bytesSpan, key, onFound, onNotFound, this.nexts, this.count);
+                EmitSearchNextCore(il, bytesSpan, key, keyLength, onFound, onNotFound, this.nexts, this.count);
             }
 
-            private static void EmitSearchNextCore(ILGenerator il, LocalBuilder bytesSpan, LocalBuilder key, Action<KeyValuePair<string?, int>> onFound, Action onNotFound, AutomataNode[] nexts, int count)
+            private static void EmitSearchNextCore(ILGenerator il, LocalBuilder bytesSpan, LocalBuilder key, LocalBuilder keyLength, Action<KeyValuePair<string?, int>> onFound, Action onNotFound, AutomataNode[] nexts, int count)
             {
                 if (count < 4)
                 {
@@ -335,6 +349,11 @@ namespace MessagePack.Internal
                             il.EmitULong(valueExists[i].Key);
                             il.Emit(OpCodes.Bne_Un, notFoundLabel);
 
+                            // if (keyLength != <byte length of the member name>) goto notFound;
+                            il.EmitLdloc(keyLength);
+                            il.EmitLdc_I4(valueExists[i].KeyByteLength);
+                            il.Emit(OpCodes.Bne_Un, notFoundLabel);
+
                             // found
                             onFound(new KeyValuePair<string?, int>(valueExists[i].OriginalKey, valueExists[i].Value));
 
@@ -366,7 +385,7 @@ namespace MessagePack.Internal
                         il.Emit(OpCodes.Bne_Un, notFoundLabel);
 
                         // found
-                        childrenExists[i].EmitSearchNext(il, bytesSpan, key, onFound, onNotFound);
+                        childrenExists[i].EmitSearchNext(il, bytesSpan, key, keyLength, onFound, onNotFound);
 
                         // notfound
                         il.MarkLabel(notFoundLabel);
@@ -397,11 +416,11 @@ namespace MessagePack.Internal
                     il.EmitLdloc(key);
                     il.EmitULong(mid);
                     il.Emit(OpCodes.Bge_Un, gotoRight);
-                    EmitSearchNextCore(il, bytesSpan, key, onFound, onNotFound, l, l.Length);
+                    EmitSearchNextCore(il, bytesSpan, key, keyLength, onFound, onNotFound, l, l.Length);
 
                     // else
                     il.MarkLabel(gotoRight);
-                    EmitSearchNextCore(il, bytesSpan, key, onFound, onNotFound, r, r.Length);
+                    EmitSearchNextCore(il, bytesSpan, key, keyLength, onFound, onNotFound, r, r.Length);
                 }
             }
 
