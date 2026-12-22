@@ -38,7 +38,7 @@ jobs:
           TAG: ${{ inputs.tag }}
           DRY_RUN: ${{ inputs.dry-run }}
         run: |
-          if ($env:GITHUB_REF -cne 'refs/heads/v2.x') { throw 'Run this workflow on v2.x.' }
+          if ($env:DRY_RUN -ne 'true' -and $env:GITHUB_REF -cne 'refs/heads/v2.x') { throw 'Run this workflow on v2.x.' }
           if ($env:DRY_RUN -eq 'true' -and $env:TAG -ceq 'auto') { exit 0 }
           if ($env:TAG -cnotmatch '^v2\.5\.[0-9]+$') { throw 'Expected v2.5.x.' }
           if ($env:DRY_RUN -ne 'true') {
