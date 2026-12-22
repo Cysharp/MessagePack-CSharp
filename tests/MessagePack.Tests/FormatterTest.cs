@@ -225,9 +225,7 @@ namespace MessagePack.Tests
         [Fact]
         public void DateTimeOffsetTest()
         {
-            string id = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "Tokyo Standard Time" : "Cuba";
-            DateTimeOffset now = new DateTime(DateTime.UtcNow.Ticks + TimeZoneInfo.FindSystemTimeZoneById(id).BaseUtcOffset.Ticks, DateTimeKind.Local);
-            AssertRoundtrip(now);
+            AssertRoundtrip(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(-5)));
 
             AssertRoundtrip(DateTimeOffset.Now);
 
