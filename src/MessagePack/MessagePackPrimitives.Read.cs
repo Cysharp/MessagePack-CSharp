@@ -1,5 +1,3 @@
-using System.Text;
-
 namespace MessagePack;
 
 /// <summary>
@@ -1594,90 +1592,6 @@ public static partial class MessagePackPrimitives
             value = new DateTime(ticks, DateTimeKind.Utc);
             return DecodeResult.Success;
         }
-    }
-
-    #endregion
-
-    #region String
-
-    /// <summary>Reads a str as a string, and nil as null. On InsufficientBuffer, tokenSize reports header plus payload so one fetch completes the token.</summary>
-    public static DecodeResult TryReadString(ReadOnlySpan<byte> source, out string? value, out int tokenSize)
-    {
-        value = null;
-        if (!source.IsEmpty && source[0] == MessagePackCode.Nil)
-        {
-            tokenSize = 1;
-            return DecodeResult.Success;
-        }
-        var r = TryReadStringHeader(source, out int byteCount, out int headerSize);
-        if (r != DecodeResult.Success)
-        {
-            tokenSize = headerSize; // header's own requirement (or 0 on mismatch)
-            return r;
-        }
-        if (byteCount > int.MaxValue - headerSize) // overflow guard, see TryReadBinary
-        {
-            tokenSize = 0;
-            return DecodeResult.TokenMismatch;
-        }
-        tokenSize = headerSize + byteCount;
-        if (source.Length - headerSize < byteCount)
-        {
-            return DecodeResult.InsufficientBuffer;
-        }
-
-        var utf8 = source.Slice(headerSize, byteCount);
-        if (byteCount > MaxStringLength && Utf8CharCount(utf8) > MaxStringLength)
-        {
-            // more characters than a string can hold (GetString would fail with OutOfMemoryException): not a value this
-            // reader can produce
-            tokenSize = 0;
-            return DecodeResult.TokenMismatch;
-        }
-        value = Encoding.UTF8.GetString(utf8);
-        return DecodeResult.Success;
-    }
-
-    // the longest string the runtime allocates (0x3FFFFFDF characters); a str of more bytes may still decode to fewer
-    const int MaxStringLength = 0x3FFFFFDF;
-
-    static int Utf8CharCount(ReadOnlySpan<byte> utf8)
-    {
-#if NETSTANDARD2_0
-        unsafe
-        {
-            fixed (byte* p = utf8)
-            {
-                return Encoding.UTF8.GetCharCount(p, utf8.Length);
-            }
-        }
-#else
-        return Encoding.UTF8.GetCharCount(utf8);
-#endif
-    }
-
-    /// <summary>Reads a str payload as a UTF-8 slice of source without copying. Nil is a mismatch. On InsufficientBuffer, tokenSize reports header plus payload.</summary>
-    public static DecodeResult TryReadStringSpan(ReadOnlySpan<byte> source, out ReadOnlySpan<byte> utf8Value, out int tokenSize)
-    {
-        utf8Value = default;
-        var r = TryReadStringHeader(source, out int byteCount, out int headerSize);
-        if (r != DecodeResult.Success)
-        {
-            tokenSize = headerSize; // header's own requirement (or 0 on mismatch)
-            return r;
-        }
-        if (byteCount > int.MaxValue - headerSize) // overflow guard, see TryReadBinary
-        {
-            tokenSize = 0;
-            return DecodeResult.TokenMismatch;
-        }
-        tokenSize = headerSize + byteCount;
-        if (source.Length - headerSize < byteCount)
-        {
-            return DecodeResult.InsufficientBuffer;
-        }
-        utf8Value = source.Slice(headerSize, byteCount);
-        return DecodeResult.Success;
     }
 
     #endregion
