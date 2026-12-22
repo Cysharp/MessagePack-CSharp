@@ -96,7 +96,7 @@ public static partial class MessagePackPrimitives
     // Encoding.UTF8.GetString walks the bytes twice, once to count the chars and once to decode, so the two common
     // cases get a route with one walk:
     //   ASCII, the usual content: every byte is one char, so the bytes are widened straight into the new string.
-    //   Other text of up to 256 bytes: decoded into a stack window and copied into the string from there.
+    //   Other text of up to 1024 bytes: decoded into a stack window and copied into the string from there.
     // Up to 16 bytes are tested for ASCII with one vector when 16 bytes are there to load (available counts the bytes
     // from the payload's first to the end of the window); the bits of the bytes after the payload are masked off.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -120,9 +120,14 @@ public static partial class MessagePackPrimitives
     }
 
     // UTF-8 never decodes to more chars than it has bytes (a malformed byte becomes one U+FFFD), so a window of as many
-    // chars as the longest payload has bytes always holds the result. The frame is a leaf (512 bytes, not zeroed),
+    // chars as the longest payload has bytes always holds the result. The frame is a leaf (2 KB, not zeroed),
     // never on a recursive path.
-    const int ShortUtf8Bytes = 256;
+    //
+    // 1024 bytes, because the window is ahead of GetString wherever it was measured: a quarter of the time is saved on
+    // text of 3-byte chars and a third and more on text in a Latin script with accents, at 258 bytes as at 1023, and a
+    // long ASCII text with one other char in it reads as fast as before. Above the window the same holds for a
+    // buffer from a pool, except for that last text, which loses a fifth to the copy; so above it GetString stays.
+    const int ShortUtf8Bytes = 1024;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     [SkipLocalsInit]

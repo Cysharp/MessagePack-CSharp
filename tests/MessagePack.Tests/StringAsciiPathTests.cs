@@ -3,7 +3,7 @@ using System.Text;
 namespace MessagePack.Tests;
 
 // The ASCII route and the short-payload stack window of TryReadString return what the UTF-8 decoder returns, at every
-// length around the 16-byte vector and the 256-byte window, with a non-ASCII or malformed byte at every position, and
+// length around the 16-byte vector and the 1024-byte window, with a non-ASCII or malformed byte at every position, and
 // whatever follows the payload in the window.
 public class StringAsciiPathTests
 {
@@ -33,14 +33,15 @@ public class StringAsciiPathTests
         Assert.True(cases > 100_000, cases.ToString());
     }
 
-    // around the 256-byte window: one multi-byte or malformed sequence at the start, the middle and the end
+    // around the 1024-byte window (and 256 bytes, where it ended at first): one multi-byte or malformed sequence at
+    // the start, the middle and the end
     [Fact]
     public void AroundTheWindow()
     {
         byte[][] intruders = [[0xE3, 0x81, 0x82], [0xF0, 0x9F, 0x98, 0x80], [0xFF], [0xE3, 0x81]];
         int[] tails = [0, 16];
         byte[] tailBytes = [0x00, 0xFF];
-        for (int length = 240; length <= 270; length++)
+        foreach (int length in Enumerable.Range(240, 31).Concat(Enumerable.Range(1008, 33)))
         {
             var ascii = new byte[length];
             for (int i = 0; i < length; i++) ascii[i] = (byte)(0x20 + (i * 7) % 95);
@@ -68,7 +69,7 @@ public class StringAsciiPathTests
         byte[] malformed = [0x80, 0xBF, 0xC0, 0xC1, 0xF5, 0xFF];
         int[] tails = [0, 16];
         byte[] tailBytes = [0x00];
-        foreach (int length in Enumerable.Range(1, 40).Concat(Enumerable.Range(250, 14)))
+        foreach (int length in Enumerable.Range(1, 40).Concat(Enumerable.Range(250, 14)).Concat(Enumerable.Range(1018, 14)))
         {
             foreach (var b in malformed)
             {

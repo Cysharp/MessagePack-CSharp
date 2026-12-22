@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 #if NET8_0_OR_GREATER
 using System.Runtime.Intrinsics;
@@ -146,8 +147,8 @@ public static partial class MessagePackPrimitives
         // Single pass, class-stability strategy: byteCount always lies in [length, 3*length],
         // so wherever class(length) == class(3*length) the guessed header size is provably exact (L in [0..10],
         // [32..85], [256..21845], [65536..]); in the straddle zones the guess is exact for ASCII (byteCount == length),
-        // and only non-ASCII near a class boundary pays a payload memmove,
-        // far cheaper than a second UTF8 walk (GetByteCount).
+        // and only non-ASCII near a class boundary pays for moving the payload up (MovePayloadUp below),
+        // cheaper than a second UTF8 walk (GetByteCount).
         int headerSize = length <= 31 ? 1
                        : length <= 255 ? 2
                        : length <= 65535 ? 3
@@ -190,6 +191,8 @@ public static partial class MessagePackPrimitives
                     Buffer.MemoryCopy(p + headerSize, p + actualHeaderSize, byteCount, byteCount);
                 }
             }
+#elif NET8_0_OR_GREATER
+            MovePayloadUp(ref Unsafe.Add(ref destination, headerSize), actualHeaderSize - headerSize, byteCount);
 #else
             MemoryMarshal.CreateSpan(ref Unsafe.Add(ref destination, headerSize), byteCount)
                 .CopyTo(MemoryMarshal.CreateSpan(ref Unsafe.Add(ref destination, actualHeaderSize), byteCount));
@@ -271,6 +274,49 @@ public static partial class MessagePackPrimitives
     }
 
 #if NET8_0_OR_GREATER
+    // The payload of a str whose header was guessed a class too small, moved up to make room for the larger header:
+    // the byteCount bytes at source go to source + shift (shift is 1 from fixstr to str8 and from str8 to str16, and 2
+    // from str16 to str32). Text that is not ASCII comes here wherever its chars and its bytes count into different
+    // classes: 11 to 31 chars, 86 to 255, 21846 to 65535.
+    //
+    // The two ranges overlap, and for ranges that overlap the runtime's Memmove (Span.CopyTo) leaves managed code: a
+    // P/Invoke of the C library's memmove, with its frame and its GC transition, which costs several times what moving
+    // some tens of bytes does. So up to 65535 bytes, the first two cases, are moved here, a block at a time from the
+    // last down to the first. A block is stored above where it was loaded, so it never lands on bytes that are still
+    // to be loaded; the first block, which the others may reach into, is loaded before anything is stored and stored
+    // last. A payload that comes here has 32 bytes or more, so it holds a whole block, and no store leaves it.
+    //
+    // Out of line: a string whose guess holds never gets here.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void MovePayloadUp(ref byte source, nint shift, nint byteCount)
+    {
+        Debug.Assert(shift > 0 && byteCount > MessagePackRange.MaxFixStringLength);
+        ref byte destination = ref Unsafe.Add(ref source, shift);
+        if (byteCount > ushort.MaxValue || !Vector128.IsHardwareAccelerated)
+        {
+            // from str16 to str32, where the call is nothing next to 64 KB and more; or no vectors to move with
+            MemoryMarshal.CreateSpan(ref source, (int)byteCount).CopyTo(MemoryMarshal.CreateSpan(ref destination, (int)byteCount));
+        }
+        else if (Vector256.IsHardwareAccelerated)
+        {
+            var first = Vector256.LoadUnsafe(ref source);
+            for (nint at = byteCount - 32; at > 0; at -= 32)
+            {
+                Vector256.LoadUnsafe(ref source, (nuint)at).StoreUnsafe(ref destination, (nuint)at);
+            }
+            first.StoreUnsafe(ref destination);
+        }
+        else
+        {
+            var first = Vector128.LoadUnsafe(ref source);
+            for (nint at = byteCount - 16; at > 0; at -= 16)
+            {
+                Vector128.LoadUnsafe(ref source, (nuint)at).StoreUnsafe(ref destination, (nuint)at);
+            }
+            first.StoreUnsafe(ref destination);
+        }
+    }
+
     // The body of a str: the chars of a string as UTF-8.
     //
     // Most strings are ASCII and short, and for those the call of the transcoder (Utf8.FromUtf16) and its way in cost

@@ -7,6 +7,10 @@ namespace MessagePack.Tests;
 // Whatever the text, the str written is the UTF-8 encoder's (U+FFFD for half a surrogate pair), and nothing is stored
 // outside the bytes GetMaxStringByteCount reserves: the destination here is exactly that many bytes inside a larger
 // array whose other bytes must stay as they were.
+//
+// The header is guessed from the count of chars, and where the count of bytes needs the next larger one the payload is
+// moved up to make room for it (MovePayloadUp): the tests of the header classes write every count of bytes such a
+// payload can have.
 public class StringWriteUtf8Tests
 {
     const byte Guard = 0xEE;
@@ -110,6 +114,116 @@ public class StringWriteUtf8Tests
         }
     }
 
+    // Text of 11 to 31 chars, whose header is guessed a fixstr, with every count of bytes from the char count to three
+    // times it: from 32 bytes on it is a str8 and the payload is moved up by one byte. Every byte of the payload is
+    // told from its neighbours (the ASCII runs through the alphabet), so a block that lands in the wrong place shows.
+    [Fact]
+    public void FixStrGuess_EveryByteCount()
+    {
+        int moved = MovedPayloads(11, 31, out var byteCounts);
+        Assert.True(moved > 1000, moved.ToString());
+        Assert.Equal(Enumerable.Range(32, 93 - 32 + 1), byteCounts.Where(static n => n > 31));
+    }
+
+    // The same for 86 to 255 chars, guessed a str8: from 256 bytes on it is a str16.
+    [Fact]
+    public void Str8Guess_EveryByteCount()
+    {
+        int moved = MovedPayloads(86, 255, out var byteCounts);
+        Assert.True(moved > 10_000, moved.ToString());
+        Assert.Equal(Enumerable.Range(256, 765 - 256 + 1), byteCounts.Where(static n => n > 255));
+    }
+
+    // 21846 to 65535 chars, guessed a str16: from 65536 bytes on it is a str32, and the payload is moved up by two.
+    [Fact]
+    public void Str16Guess_AroundTheBoundary()
+    {
+        foreach (int length in new[] { 21846, 21847, 30000, 65535 })
+        {
+            foreach (int wide in new[] { 0, 1, (65536 - length + 1) / 2 - 1, (65536 - length + 1) / 2, (65536 - length + 1) / 2 + 1, length - 1, length })
+            {
+                if ((uint)wide <= (uint)length)
+                {
+                    Check(Text(length, wide, two: 0, placement: wide % 3), $"{length} chars, {wide} of three bytes");
+                    if (wide < length)
+                    {
+                        Check(Text(length, wide, two: 1, placement: wide % 3), $"{length} chars, {wide} of three bytes and one of two");
+                    }
+                }
+            }
+        }
+    }
+
+    // every text of minimum to maximum chars made of ASCII, any number of 3-byte chars and none or one 2-byte char
+    static int MovedPayloads(int minimum, int maximum, out SortedSet<int> byteCounts)
+    {
+        byteCounts = [];
+        int limit = minimum <= 31 ? 31 : 255;
+        int moved = 0;
+        for (int length = minimum; length <= maximum; length++)
+        {
+            for (int wide = 0; wide <= length; wide++)
+            {
+                for (int two = 0; two <= 1 && wide + two <= length; two++)
+                {
+                    // the short texts with the wide chars in every place, the long ones in one of the three by turns
+                    for (int placement = 0; placement < 3; placement++)
+                    {
+                        if (maximum > 31 && placement != (length + wide) % 3)
+                        {
+                            continue;
+                        }
+                        var text = Text(length, wide, two, placement);
+                        Check(text, $"{length} chars, {wide} of three bytes, {two} of two, placement {placement}", roundTrip: maximum <= 31);
+                        int byteCount = length + 2 * wide + two;
+                        byteCounts.Add(byteCount);
+                        if (byteCount > limit) moved++;
+                    }
+                }
+            }
+        }
+        return moved;
+    }
+
+    // length chars: wide of three bytes (in front, behind, or spread through the text), two of two bytes, the rest ASCII
+    static string Text(int length, int wide, int two, int placement)
+    {
+        var chars = new char[length];
+        for (int i = 0; i < length; i++) chars[i] = (char)('!' + i % 94);
+        switch (placement)
+        {
+            case 0:
+                for (int i = 0; i < wide; i++) chars[i] = (char)(0x3042 + i % 80);
+                for (int i = 0; i < two; i++) chars[length - 1 - i] = (char)(0x0410 + i % 32);
+                break;
+            case 1:
+                for (int i = 0; i < wide; i++) chars[length - 1 - i] = (char)(0x3042 + i % 80);
+                for (int i = 0; i < two; i++) chars[i] = (char)(0x0410 + i % 32);
+                break;
+            default:
+                // spread: the wide chars at even steps from the front, the 2-byte one in the first place left
+                int placed = 0;
+                for (int i = 0; i < length && placed < wide; i++)
+                {
+                    if ((long)(i + 1) * wide / length > placed)
+                    {
+                        chars[i] = (char)(0x3042 + i % 80);
+                        placed++;
+                    }
+                }
+                for (int i = 0, left = two; i < length && left > 0; i++)
+                {
+                    if (chars[i] < 0x80)
+                    {
+                        chars[i] = (char)(0x0410 + i % 32);
+                        left--;
+                    }
+                }
+                break;
+        }
+        return new string(chars);
+    }
+
     [Fact]
     public void RandomText()
     {
@@ -134,7 +248,7 @@ public class StringWriteUtf8Tests
         }
     }
 
-    static void Check(string value, string label)
+    static void Check(string value, string label, bool roundTrip = true)
     {
         var utf8 = Encoding.UTF8.GetBytes(value); // replaces half a pair by U+FFFD, as the writer does
         var expected = new byte[5 + utf8.Length];
@@ -149,6 +263,10 @@ public class StringWriteUtf8Tests
         Assert.True(memory.AsSpan(Margin, written).SequenceEqual(expected), $"{label}: the bytes differ from the UTF-8 encoder's");
         Assert.True(memory.AsSpan(0, Margin).IndexOfAnyExcept(Guard) < 0, $"{label}: a byte in front of the destination was written");
         Assert.True(memory.AsSpan(Margin + reserved).IndexOfAnyExcept(Guard) < 0, $"{label}: a byte behind the reserved {reserved} was written");
+        if (!roundTrip)
+        {
+            return;
+        }
 
         // the serializer's own route (the buffer's WriteString), and back
         var message = MessagePackSerializer.Serialize(value);
