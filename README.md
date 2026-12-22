@@ -829,7 +829,7 @@ Regardless of which LZ4 option is set at the deserialization, both methods can b
 
 LZ4 compression support is using Milosz Krajewski's [lz4net](https://github.com/MiloszKrajewski/lz4net) code with some modifications.
 
-Malformed LZ4 literal and match lengths are rejected with `MessagePackSerializationException` before they can overflow or exceed the declared output buffer. When deserializing untrusted compressed data, use `MessagePackSecurity.UntrustedData` to limit the declared decompressed size, and enforce an appropriate incoming message-size limit in your application.
+Malformed LZ4 literal and match lengths are rejected with `MessagePackSerializationException` before they can overflow or exceed the declared output buffer. Empty LZ4 blocks and matches with an offset of 0 are rejected as well, so decompressed data only ever contains bytes derived from the compressed input. When deserializing untrusted compressed data, use `MessagePackSecurity.UntrustedData` to limit the declared decompressed size, and enforce an appropriate incoming message-size limit in your application.
 
 ## <a name="comparison"></a>Comparison with protobuf, JSON, ZeroFormatter
 
