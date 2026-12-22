@@ -2,6 +2,7 @@
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 using System;
+using System.Buffers;
 using Nerdbank.Streams;
 using Xunit;
 using Xunit.Abstractions;
@@ -54,6 +55,115 @@ namespace MessagePack.Tests
 
             var ex = Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.Deserialize<TypeHolder>(msgpack, options));
             Assert.IsType<TypeAccessException>(ex.InnerException);
+        }
+
+        [Theory]
+        [InlineData("[]", 33)]
+        [InlineData("[,]", 33)]
+        [InlineData("*", 33)]
+        [InlineData("[ ]", 33)]
+        [InlineData("[\t]", 33)]
+        [InlineData("[\u3000]", 33)]
+        [InlineData("[ ,]", 33)]
+        [InlineData("[ *]", 33)]
+        [InlineData("[]", 1000)]
+        [InlineData("[ ]", 1000)]
+        [InlineData("*", 4000)]
+        public void SystemType_DeserializeRejectsDeeplyNestedModifiers(string modifier, int count)
+        {
+            string typeName = "System.Int32" + string.Concat(System.Linq.Enumerable.Repeat(modifier, count));
+
+            var ex = Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.Deserialize<TypeHolder>(SerializeTypeHolderWithName(typeName), MessagePackSerializerOptions.Standard));
+            Assert.IsType<MessagePackSerializationException>(ex.InnerException);
+            Assert.Contains("implausibly", ex.InnerException.Message);
+        }
+
+        [Fact]
+        public void SystemType_DeserializeRejectsDeeplyNestedGenericArguments()
+        {
+            const int Depth = 33;
+            string typeName = string.Concat(System.Linq.Enumerable.Repeat("System.Collections.Generic.List`1[[", Depth)) + "System.Int32" + string.Concat(System.Linq.Enumerable.Repeat("]]", Depth));
+
+            var ex = Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.Deserialize<TypeHolder>(SerializeTypeHolderWithName(typeName), MessagePackSerializerOptions.Standard));
+            Assert.IsType<MessagePackSerializationException>(ex.InnerException);
+            Assert.Contains("implausibly", ex.InnerException.Message);
+        }
+
+        [Fact]
+        public void SystemType_DeserializeRejectsOverlongName()
+        {
+            string typeName = "System.Int32, " + new string('a', 8192);
+
+            var ex = Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.Deserialize<TypeHolder>(SerializeTypeHolderWithName(typeName), MessagePackSerializerOptions.Standard.WithSecurity(MessagePackSecurity.UntrustedData)));
+            Assert.IsType<MessagePackSerializationException>(ex.InnerException);
+            Assert.Contains("implausibly", ex.InnerException.Message);
+            this.logger.WriteLine(ex.ToString());
+        }
+
+        [Fact]
+        public void SystemType_DeserializeAcceptsWhitespaceInOrdinaryNames()
+        {
+            Assert.Equal(typeof(int[][]), MessagePackSerializer.Deserialize<TypeHolder>(SerializeTypeHolderWithName("System.Int32[ ][ ]"), MessagePackSerializerOptions.Standard).Type);
+            Assert.Equal(typeof(System.Collections.Generic.List<int>), MessagePackSerializer.Deserialize<TypeHolder>(SerializeTypeHolderWithName("System.Collections.Generic.List`1[ [System.Int32]]"), MessagePackSerializerOptions.Standard).Type);
+        }
+
+        [Fact]
+        public void SystemType_DeserializeAcceptsOrdinaryNestedTypes()
+        {
+            Type deepestAcceptedArray = typeof(int);
+            for (int i = 0; i < 32; i++)
+            {
+                deepestAcceptedArray = deepestAcceptedArray.MakeArrayType();
+            }
+
+            Type[] types =
+            {
+                typeof(int[][]),
+                typeof(int[,,]),
+                typeof(System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<int[][]>>[]),
+                typeof(System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<Guid, System.Collections.Generic.List<Tuple<int, string, Uri, DateTime[], decimal?, object, byte[]>>>>),
+                typeof(int).MakePointerType().MakeArrayType(),
+                deepestAcceptedArray,
+            };
+
+            foreach (Type type in types)
+            {
+                byte[] msgpack = MessagePackSerializer.Serialize(new TypeHolder { Type = type }, MessagePackSerializerOptions.Standard);
+                Assert.Equal(type, MessagePackSerializer.Deserialize<TypeHolder>(msgpack, MessagePackSerializerOptions.Standard).Type);
+            }
+        }
+
+        [Fact]
+        public void Typeless_DeserializeRejectsDeeplyNestedModifiers_EvenWhenLoadTypeIsOverridden()
+        {
+            string typeName = "System.Int32" + string.Concat(System.Linq.Enumerable.Repeat("[]", 1000));
+            var body = new Sequence<byte>();
+            var bodyWriter = new MessagePackWriter(body);
+            bodyWriter.Write(typeName);
+            bodyWriter.WriteNil();
+            bodyWriter.Flush();
+            var payload = new Sequence<byte>();
+            var payloadWriter = new MessagePackWriter(payload);
+            payloadWriter.WriteExtensionFormat(new ExtensionResult(100, body.AsReadOnlySequence.ToArray()));
+            payloadWriter.Flush();
+            byte[] msgpack = payload.AsReadOnlySequence.ToArray();
+
+            var ex = Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.Typeless.Deserialize(msgpack, MessagePackSerializer.Typeless.DefaultOptions));
+            Assert.Contains("implausibly", ex.ToString());
+
+            var nullLoadingOptions = new NullTypeLoadOptions(MessagePackSerializer.Typeless.DefaultOptions);
+            ex = Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.Typeless.Deserialize(msgpack, nullLoadingOptions));
+            Assert.Contains("implausibly", ex.ToString());
+        }
+
+        private static byte[] SerializeTypeHolderWithName(string typeName)
+        {
+            var buffer = new Sequence<byte>();
+            var writer = new MessagePackWriter(buffer);
+            writer.WriteArrayHeader(1);
+            writer.Write(typeName);
+            writer.Flush();
+            return buffer.AsReadOnlySequence.ToArray();
         }
 
         [Fact]
@@ -188,6 +298,18 @@ namespace MessagePack.Tests
             }
 
             protected override MessagePackSerializerOptions Clone() => new RejectingTypeLoadOptions(this);
+        }
+
+        private class NullTypeLoadOptions : MessagePackSerializerOptions
+        {
+            internal NullTypeLoadOptions(MessagePackSerializerOptions copyFrom)
+                : base(copyFrom)
+            {
+            }
+
+            public override Type LoadType(string typeName) => null;
+
+            protected override MessagePackSerializerOptions Clone() => new NullTypeLoadOptions(this);
         }
 
         private class DisallowingTypeOptions : MessagePackSerializerOptions

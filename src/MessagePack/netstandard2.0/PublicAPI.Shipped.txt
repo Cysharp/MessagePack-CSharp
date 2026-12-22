@@ -1178,7 +1178,13 @@ MessagePack.Formatters.StringInterningFormatter.Deserialize(ref MessagePack.Mess
 MessagePack.Formatters.StringInterningFormatter.Serialize(ref MessagePack.MessagePackWriter writer, string? value, MessagePack.MessagePackSerializerOptions! options) -> void
 MessagePack.Formatters.StringInterningFormatter.StringInterningFormatter() -> void
 MessagePack.MessagePackSecurity.MaximumDecompressedSize.get -> int
+MessagePack.MessagePackSecurity.MaxTypeNameBracketDepth.get -> int
+MessagePack.MessagePackSecurity.MaxTypeNameLength.get -> int
+MessagePack.MessagePackSecurity.MaxTypeNameModifiers.get -> int
 MessagePack.MessagePackSecurity.WithMaximumDecompressedSize(int maximumDecompressedSize) -> MessagePack.MessagePackSecurity!
+MessagePack.MessagePackSecurity.WithMaxTypeNameBracketDepth(int maxTypeNameBracketDepth) -> MessagePack.MessagePackSecurity!
+MessagePack.MessagePackSecurity.WithMaxTypeNameLength(int maxTypeNameLength) -> MessagePack.MessagePackSecurity!
+MessagePack.MessagePackSecurity.WithMaxTypeNameModifiers(int maxTypeNameModifiers) -> MessagePack.MessagePackSecurity!
 MessagePack.MessagePackSerializerOptions.CompressionMinLength.get -> int
 MessagePack.MessagePackSerializerOptions.SuggestedContiguousMemorySize.get -> int
 MessagePack.MessagePackSerializerOptions.WithCompressionMinLength(int compressionMinLength) -> MessagePack.MessagePackSerializerOptions!
@@ -1186,3 +1192,4 @@ MessagePack.MessagePackSerializerOptions.WithSuggestedContiguousMemorySize(int s
 static MessagePack.MessagePackWriter.GetEncodedLength(long value) -> int
 static MessagePack.MessagePackWriter.GetEncodedLength(ulong value) -> int
 virtual MessagePack.MessagePackSerializerOptions.ThrowIfDeserializingTypeIsDisallowedCore(System.Type! type) -> void
+virtual MessagePack.MessagePackSerializerOptions.ThrowIfTypeNameIsImplausible(string! typeName) -> void
