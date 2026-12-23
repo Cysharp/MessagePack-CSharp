@@ -210,9 +210,9 @@ static class UnionParser
             // payload is read as is checked there, at run time (UnionEmitter).
             foreach (var typeParameter in type.TypeParameters)
             {
-                if (ObjectParser.CollidesWithGeneratedCode(typeParameter.Name, context.SemanticModel.Compilation))
+                if (typeParameter.Name == "TryDeserializeCase" || ObjectParser.CollidesWithGeneratedCode(typeParameter.Name, context.SemanticModel.Compilation))
                 {
-                    diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidUnion, $"'{typeName}': a type parameter named '{typeParameter.Name}' would shadow a name the generated formatter uses (its buffer parameters, or a type of the MessagePack / SerializerFoundation namespaces); rename the type parameter.", typeLocation));
+                    diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidUnion, $"'{typeName}': a type parameter named '{typeParameter.Name}' would shadow a name the generated formatter uses. Rename the type parameter.", typeLocation));
                     return Invalid(diagnostics);
                 }
             }
