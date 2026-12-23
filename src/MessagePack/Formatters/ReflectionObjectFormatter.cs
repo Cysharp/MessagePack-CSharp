@@ -86,10 +86,8 @@ public sealed partial class ReflectionObjectFormatter<TWriteBuffer, TReadBuffer,
 
     MemberSlot[] slots = null!;
     byte[][] encodedKeys = null!; // UTF-8 wire keys, parallel to slots (map modes only)
-    // v3's spelling of a key qualified by a GENERIC declaring type: the closed FullName with assembly-qualified type
-    // arguments ("Ns.Middle`1[[System.Int32, System.Private.CoreLib, ...]].X"), accepted on read next to the
-    // definition spelling both v4 tiers write; null where a slot has no such alias (map modes only)
-    byte[]?[] legacyKeys = [];
+    // Additional names accepted on read only, each sharing a slot with its canonical key.
+    (byte[] Key, int Slot)[] readAliases = [];
     bool arrayFormat;             // [Key(int)] (or an empty annotated type): array wire form
     int[] arraySlotByKey = [];    // wire index -> slot index, -1 = key hole (array mode only)
     ConstructionMode mode;
@@ -380,27 +378,37 @@ public sealed partial class ReflectionObjectFormatter<TWriteBuffer, TReadBuffer,
         encodedKeys = keys;
         SelectConstructor(names, keyNames: null); // contractless keys are the member names themselves
         FilterNonContractSlots(keepWithoutConstructor);
-        BuildLegacyKeys();
+        BuildReadAliases();
     }
 
-    // see legacyKeys: a qualified key (not the member's plain name) whose declaring type is a closed generic also
-    // answers to the closed FullName spelling v3 wrote on this runtime
-    void BuildLegacyKeys()
+    // Build after FilterNonContractSlots so the indexes refer to the final table.
+    void BuildReadAliases(Dictionary<MemberSlot, List<string>>? aliasesBySlot = null)
     {
-        var keys = encodedKeys;
-        var legacy = new byte[]?[keys.Length];
-        var any = false;
-        for (int i = 0; i < keys.Length; i++)
+        List<(byte[] Key, int Slot)>? aliases = null;
+        for (int i = 0; i < slots.Length; i++)
         {
             var slot = slots[i];
-            if (slot.DeclaringType is { IsGenericType: true, IsGenericTypeDefinition: false } declaringType
-                && !keys[i].AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(slot.MemberName)))
+            if (aliasesBySlot is not null && aliasesBySlot.TryGetValue(slot, out var names))
             {
-                legacy[i] = Encoding.UTF8.GetBytes($"{declaringType.FullName}.{slot.MemberName}");
-                any = true;
+                foreach (var name in names)
+                {
+                    (aliases ??= []).Add((Encoding.UTF8.GetBytes(name), i));
+                }
+            }
+            // A qualified key whose declaring type is a closed generic also answers to the closed FullName
+            // spelling v3 wrote on this runtime, including assembly-qualified type arguments.
+            if (slot.DeclaringType is { IsGenericType: true, IsGenericTypeDefinition: false } declaringType
+                && !encodedKeys[i].AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(slot.MemberName)))
+            {
+                var legacy = $"{declaringType.FullName}.{slot.MemberName}";
+                if (aliasesBySlot is not null && aliasesBySlot.Values.Any(names => names.Contains(legacy)))
+                {
+                    throw new MessagePackSerializationException($"'{typeof(T).FullName}' declares key \"{legacy}\" more than once.");
+                }
+                (aliases ??= []).Add((Encoding.UTF8.GetBytes(legacy), i));
             }
         }
-        legacyKeys = any ? legacy : [];
+        readAliases = aliases is null ? [] : [.. aliases];
     }
 
     void BuildAttributedTable(List<MemberCandidate> candidates, List<MemberCandidate> perLevelCandidates, object objectAttribute)
@@ -429,6 +437,7 @@ public sealed partial class ReflectionObjectFormatter<TWriteBuffer, TReadBuffer,
         var memberStringKeys = new List<string?>();
         var seenIntKeys = new Dictionary<int, MemberCandidate>();
         var seenStringKeys = new Dictionary<string, MemberCandidate>();
+        Dictionary<MemberSlot, List<string>>? aliasesBySlot = null;
         var keepWithoutConstructor = new List<bool>();
         var hasIntKey = false;
         var hasStringKey = keyAsPropertyName;
@@ -526,6 +535,27 @@ public sealed partial class ReflectionObjectFormatter<TWriteBuffer, TReadBuffer,
             }
 
             var slot = CreateSlot(candidate);
+            List<string>? aliases = null;
+            foreach (var attribute in attributes)
+            {
+                if (attribute is KeyAliasAttribute alias)
+                {
+                    if (intKey is not null)
+                    {
+                        throw new MessagePackSerializationException($"'{typeof(T).FullName}.{name}' has an integer key. [KeyAlias] requires a string key.");
+                    }
+                    if (seenStringKeys.ContainsKey(alias.Name))
+                    {
+                        throw new MessagePackSerializationException($"'{typeof(T).FullName}' declares key \"{alias.Name}\" more than once.");
+                    }
+                    seenStringKeys.Add(alias.Name, candidate);
+                    (aliases ??= []).Add(alias.Name);
+                }
+            }
+            if (aliases is not null)
+            {
+                (aliasesBySlot ??= []).Add(slot, aliases);
+            }
             ApplyMemberMetadata(slot, candidate, enumAsString);
             memberSlots.Add(slot);
             names.Add(name);
@@ -545,6 +575,10 @@ public sealed partial class ReflectionObjectFormatter<TWriteBuffer, TReadBuffer,
         if (keyAsPropertyName)
         {
             FilterNonContractSlots(keepWithoutConstructor);
+        }
+        if (hasStringKey)
+        {
+            BuildReadAliases(aliasesBySlot);
         }
     }
 
@@ -626,6 +660,10 @@ public sealed partial class ReflectionObjectFormatter<TWriteBuffer, TReadBuffer,
         }
 
         FinishKeyedTable(memberSlots, names, memberIntKeys, memberStringKeys, hasStringKey);
+        if (hasStringKey)
+        {
+            BuildReadAliases();
+        }
     }
 
     void FinishKeyedTable(List<MemberSlot> memberSlots, List<string> names, List<int> memberIntKeys, List<string?> memberStringKeys, bool hasStringKey)
@@ -664,10 +702,6 @@ public sealed partial class ReflectionObjectFormatter<TWriteBuffer, TReadBuffer,
         }
 
         SelectConstructor([.. names], hasStringKey ? [.. memberStringKeys] : null);
-        if (hasStringKey)
-        {
-            BuildLegacyKeys();
-        }
     }
 
     // duck-typed like the [MessagePackObject] property reads: the attribute is matched by full name,
@@ -821,22 +855,13 @@ public sealed partial class ReflectionObjectFormatter<TWriteBuffer, TReadBuffer,
         }
         var filteredSlots = new MemberSlot[keep.Count];
         var filteredKeys = new byte[keep.Count][];
-        var filteredLegacy = legacyKeys.Length == slots.Length ? new byte[]?[keep.Count] : null;
         for (int i = 0; i < keep.Count; i++)
         {
             filteredSlots[i] = slots[keep[i]];
             filteredKeys[i] = encodedKeys[keep[i]];
-            if (filteredLegacy is not null)
-            {
-                filteredLegacy[i] = legacyKeys[keep[i]];
-            }
         }
         slots = filteredSlots;
         encodedKeys = filteredKeys;
-        if (filteredLegacy is not null)
-        {
-            legacyKeys = filteredLegacy; // stays parallel to the slots
-        }
     }
 
     // A property override inherits its base declaration's contract attributes.
@@ -1561,12 +1586,11 @@ public sealed partial class ReflectionObjectFormatter<TWriteBuffer, TReadBuffer,
         }
         if (slotIndex < 0)
         {
-            var legacy = legacyKeys;
-            for (int i = 0; i < legacy.Length; i++)
+            foreach (var alias in readAliases)
             {
-                if (legacy[i] is { } alias && key.SequenceEqual(alias))
+                if (key.SequenceEqual(alias.Key))
                 {
-                    slotIndex = i;
+                    slotIndex = alias.Slot;
                     break;
                 }
             }

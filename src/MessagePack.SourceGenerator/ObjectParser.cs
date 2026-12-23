@@ -19,6 +19,7 @@ static class ObjectParser
     const string IgnoreMemberAttributeName = "MessagePack.IgnoreMemberAttribute";
     const string IgnoreDataMemberAttributeName = "System.Runtime.Serialization.IgnoreDataMemberAttribute";
     const string NonSerializedAttributeName = "System.NonSerializedAttribute";
+    const string KeyAliasAttributeName = "MessagePack.KeyAliasAttribute";
     internal const string FormatterAttributeName = "MessagePack.MessagePackFormatterAttribute";
     const string FormatterFactoryBaseName = "MessagePack.MessagePackFormatterFactory";
     const string SerializationConstructorAttributeName = "MessagePack.SerializationConstructorAttribute";
@@ -385,6 +386,7 @@ static class ObjectParser
         // string key -> v3's alias of a key qualified by a generic declaring type, as (prefix, suffix), see MemberModel
         // (keyed by the key, which is unique, because the entry list is filtered before the models are built)
         var legacyKeyByKey = new Dictionary<string, (string Prefix, string Suffix)>(StringComparer.Ordinal);
+        Dictionary<string, (EquatableArray<string> Names, LocationInfo? Location)>? aliasesByKey = null;
         // `required` members opted out of serialization: never read, but every generated `new` must still assign them
         var requiredDefaultedMembers = new List<RequiredDefaultModel>();
         // member name -> the declaration that opts it out, for the MsgPack004 hint (parameters bind case-insensitively)
@@ -394,6 +396,7 @@ static class ObjectParser
         {
             int? intKey = null;
             string? stringKey = null;
+            List<string>? aliases = null;
             // in or out is the nearest declaration's word (see IsIgnoredMember)
             var ignoredBy = IgnoringDeclaration(symbol);
             var ignored = ignoredBy is not null;
@@ -451,6 +454,19 @@ static class ObjectParser
                         rekeyedOverride = true;
                     }
                 }
+                else if (attributeName == KeyAliasAttributeName && !ignored)
+                {
+                    if (attribute.ConstructorArguments.Length == 1
+                        && attribute.ConstructorArguments[0] is { Kind: TypedConstantKind.Primitive, Value: string alias })
+                    {
+                        (aliases ??= []).Add(alias);
+                    }
+                    else
+                    {
+                        diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidKey, $"'{typeName}.{symbol.Name}' needs a non-null string for [KeyAlias].", LocationInfo.From(symbol) ?? typeLocation));
+                        valid = false;
+                    }
+                }
                 else if (formatterAttribute is null)
                 {
                     // base-chain walk: MessagePackFormatterAttribute is not sealed, and v3 codebases derive from it
@@ -506,9 +522,9 @@ static class ObjectParser
                     valid = false;
                     continue;
                 }
-                if (intKey is not null || stringKey is not null)
+                if (intKey is not null || stringKey is not null || aliases is not null)
                 {
-                    diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidUnknownMembersMember, $"'{typeName}.{symbol.Name}': a MessagePackUnknownMembers member carries no [Key]; it captures whatever keys the declared members do not.", unknownLocation));
+                    diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidUnknownMembersMember, $"'{typeName}.{symbol.Name}': a MessagePackUnknownMembers member carries no [Key] or [KeyAlias]. It captures whatever keys the declared members do not.", unknownLocation));
                     valid = false;
                     continue;
                 }
@@ -599,6 +615,12 @@ static class ObjectParser
 
             if (intKey is { } key)
             {
+                if (aliases is not null)
+                {
+                    diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidKey, $"'{typeName}.{symbol.Name}' has an integer key. [KeyAlias] requires a string key.", memberLocation));
+                    valid = false;
+                    continue;
+                }
                 if (key < 0)
                 {
                     diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidKey, $"'{typeName}.{symbol.Name}' has a negative key ({key}).", memberLocation));
@@ -629,6 +651,10 @@ static class ObjectParser
                     valid = false;
                     continue;
                 }
+                if (aliases is not null)
+                {
+                    (aliasesByKey ??= new(StringComparer.Ordinal)).Add(stringKey!, (new EquatableArray<string>([.. aliases]), memberLocation));
+                }
                 hasStringKey = true;
             }
 
@@ -648,6 +674,25 @@ static class ObjectParser
             entries.Add((symbol.Name, memberType, setter, intKey ?? -1, stringKey ?? "", requiredModifier, memberLocation, custom, shadowedBaseType, explicitKey, writable,
                 NullRejectedOnSet: !IsDeclaredAsTypeParameter(symbol) && RejectsNull(memberType, MemberInputAttributes(symbol), relax: AllowNullAttributeName, tighten: DisallowNullAttributeName),
                 NullRejectedOnGet: !IsDeclaredAsTypeParameter(symbol) && RejectsNull(memberType, MemberOutputAttributes(symbol), relax: MaybeNullAttributeName, tighten: NotNullAttributeName)));
+        }
+
+        // Check aliases after all canonical keys so even a collision with a later declaration points at the alias.
+        if (aliasesByKey is not null)
+        {
+            foreach (var (aliases, location) in aliasesByKey.Values)
+            {
+                foreach (var alias in aliases.AsArray())
+                {
+                    if (!stringKeys.Add(alias) || legacyKeyByKey.Values.Any(legacy =>
+                        alias.Length > legacy.Prefix.Length + legacy.Suffix.Length
+                        && alias.StartsWith(legacy.Prefix, StringComparison.Ordinal)
+                        && alias.EndsWith(legacy.Suffix, StringComparison.Ordinal)))
+                    {
+                        diagnostics.Add(new DiagnosticInfo(Diagnostics.DuplicateKey, $"'{typeName}' declares key \"{alias}\" more than once.", location));
+                        valid = false;
+                    }
+                }
+            }
         }
 
         // every `required` member the formatter will not read, whatever excluded it ([IgnoreMember], [NonSerialized],
@@ -873,6 +918,7 @@ static class ObjectParser
                 IsString: entry.Custom is null && entry.Type.SpecialType == SpecialType.System_String,
                 IntKey: entry.IntKey,
                 StringKey: entry.StringKey,
+                KeyAliases: aliasesByKey is not null && aliasesByKey.TryGetValue(entry.StringKey, out var aliases) ? aliases.Names : default,
                 Direct: direct,
                 DirectNullable: directNullable,
                 Setter: entry.Setter,

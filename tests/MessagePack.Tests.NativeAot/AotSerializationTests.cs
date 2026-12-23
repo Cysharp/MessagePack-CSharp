@@ -37,6 +37,15 @@ public class AotSerializationTests
         Assert.Equal(expected, bytes);
     }
 
+    [Fact]
+    public void KeyAliasReadsAcrossSegmentsAndWritesOnlyTheCurrentKey()
+    {
+        var bytes = V4.ConvertFromJson("""{"id":1,"oldName":"abc"}""");
+        var model = V4.Deserialize<AotStringKeyPoco>(SplitSegment.CreateSplit(bytes, 9), Options);
+        Assert.Equal("abc", model.Name);
+        Assert.Equal("""{"id":1,"name":"abc"}""", V4.ConvertToJson(V4.Serialize(model, Options)));
+    }
+
     // ---- roundtrips across the member-type matrix ----
 
     [Fact]
