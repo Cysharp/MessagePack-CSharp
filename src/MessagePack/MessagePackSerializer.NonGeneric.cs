@@ -370,6 +370,7 @@ public static partial class MessagePackSerializer
         if (type == typeof(TimeSpan)) return new NonGenericEntry<TimeSpan>();
         if (type == typeof(Guid)) return new NonGenericEntry<Guid>();
         if (type == typeof(Nil)) return new NonGenericEntry<Nil>();
+        if (type == typeof(MessagePackAny)) return new NonGenericEntry<MessagePackAny>();
         if (type == typeof(Uri)) return new NonGenericEntry<Uri>();
         if (type == typeof(Version)) return new NonGenericEntry<Version>();
         if (type == typeof(System.Text.StringBuilder)) return new NonGenericEntry<System.Text.StringBuilder>();
