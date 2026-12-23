@@ -222,6 +222,29 @@ Console.WriteLine(MessagePackSerializer.ConvertToJson(MessagePackSerializer.Seri
 
 Nullable annotations are part of the contract. In a `#nullable enable` context, a member declared non-nullable (`string Name`) rejects nil when it is read and null when it is written. Declare the member `string?` when null is a valid value. The check is controlled by `ValidateNullableAnnotations` on the [resolver](#main-extension-point-messagepackformatterfactory).
 
+### Reserving retired keys, union tags and enum values
+
+When removing a member, reserve its key so that a later edit cannot assign a different meaning to stored data.
+For example, if key 1 used to hold points, give the new win count a fresh key.
+
+```csharp
+[MessagePackObject]
+[ReservedKey(1)] // Points
+public class Player
+{
+    [Key(0)] public int Id { get; set; }
+    [Key(2)] public int Wins { get; set; }
+}
+```
+
+* `[ReservedKey(1)]` reserves an array index on a class or struct and its derived types. For maps, use the exact serialized name, e.g. `[ReservedKey("oldName")]` after camel-casing.
+* `[ReservedUnionTag(1)]` on a [union](#union) root reserves a case tag. A tag and a member key can have the same number.
+* `[ReservedEnumValue(3)]` on an enum reserves a number, including for implicitly numbered members. Add `[ReservedEnumValue("Cancelled")]` to reserve a name as well. Names match both C# names and `[EnumMember(Value = "...")]` names, case-sensitively. For `[Flags]`, only an exact numeric match conflicts.
+
+The C# source generator reports reuse on `[MessagePackObject]` types as MsgPack033. The analyzer checks annotated enums independently (MsgPack116). The IDE code fixes skip reserved numbers when assigning keys and tags.
+
+Reservations only affect compile-time checks. They do not extend arrays, reject incoming data or change how [unknown members](#unknown-members) round-trip. Keep an obsolete member until old readers that still need its value have been updated.
+
 ### Private members
 
 By default, private members are not serialized. To serialize non-public members, set `AllowPrivate` on the type and declare the type `partial`:

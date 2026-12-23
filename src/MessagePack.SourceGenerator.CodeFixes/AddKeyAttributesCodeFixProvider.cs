@@ -10,8 +10,8 @@ namespace MessagePack.CodeFixes;
 
 /// <summary>
 /// MsgPack001 (a public member of a [MessagePackObject] type needs [Key] or [IgnoreMember]): one whole-type action
-/// numbers every unannotated member, properties then fields, continuing after the highest key already present,
-/// v3's flagship fix.
+/// numbers every unannotated member, properties then fields, continuing after the highest active key and
+/// skipping reserved keys.
 /// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(AddKeyAttributesCodeFixProvider))]
 [Shared]
@@ -30,18 +30,16 @@ public sealed class AddKeyAttributesCodeFixProvider : CodeFixProvider
             return;
         }
 
+        var editor = await DocumentEditor.CreateAsync(context.Document, context.CancellationToken).ConfigureAwait(false);
+        if (!AnnotationSyntax.TryAddKeyAttributes(editor, declaration))
+        {
+            return;
+        }
         context.RegisterCodeFix(
             CodeAction.Create(
                 $"Add [Key] attributes to '{declaration.Identifier.ValueText}'",
-                cancellationToken => AddKeysAsync(context.Document, declaration, cancellationToken),
+                _ => Task.FromResult(editor.GetChangedDocument()),
                 equivalenceKey: $"AddKeys:{declaration.Identifier.ValueText}"),
             context.Diagnostics);
-    }
-
-    static async Task<Document> AddKeysAsync(Document document, TypeDeclarationSyntax declaration, CancellationToken cancellationToken)
-    {
-        var editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
-        AnnotationSyntax.AddKeyAttributes(editor, editor.SemanticModel, declaration);
-        return editor.GetChangedDocument();
     }
 }

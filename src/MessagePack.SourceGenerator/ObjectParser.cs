@@ -16,6 +16,7 @@ namespace MessagePack.SourceGenerator;
 static class ObjectParser
 {
     const string KeyAttributeName = "MessagePack.KeyAttribute";
+    const string ReservedKeyAttributeName = "MessagePack.ReservedKeyAttribute";
     const string IgnoreMemberAttributeName = "MessagePack.IgnoreMemberAttribute";
     const string IgnoreDataMemberAttributeName = "System.Runtime.Serialization.IgnoreDataMemberAttribute";
     const string NonSerializedAttributeName = "System.NonSerializedAttribute";
@@ -84,12 +85,13 @@ static class ObjectParser
     }
 
     // The declaration mistakes ReflectionObjectFormatter refuses with an exception of the same wording (BuildAttributedTable,
-    // SelectConstructor), and the one it lets through silently (a keyed member it cannot write back). MsgPack004 is not
+    // SelectConstructor), and those it lets through silently (an unwritable member or a reserved key). MsgPack004 is not
     // among them: without a usable constructor the reflection tier still serializes and populates an existing instance.
     static bool IsSharedWithReflectionTier(DiagnosticDescriptor descriptor) =>
         descriptor == Diagnostics.MemberNeedsKey
         || descriptor == Diagnostics.MixedKeys
         || descriptor == Diagnostics.DuplicateKey
+        || descriptor == Diagnostics.ReservedKey
         || descriptor == Diagnostics.MemberNotSettable
         || descriptor == Diagnostics.InvalidKey
         || descriptor == Diagnostics.InvalidSerializationConstructor
@@ -253,8 +255,20 @@ static class ObjectParser
         // execution test).
         var candidates = new List<Candidate>();
         var seenOverrideRoots = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        // Reservations follow members down the hierarchy, but never contribute to the array length or key mode.
+        Dictionary<object, INamedTypeSymbol>? reservedKeys = null;
         for (var current = type; current is not null && current.SpecialType != SpecialType.System_Object && current.SpecialType != SpecialType.System_ValueType; current = current.BaseType)
         {
+            foreach (var attribute in current.GetAttributes())
+            {
+                if (attribute.AttributeClass?.ToDisplayString() == ReservedKeyAttributeName
+                    && attribute.ConstructorArguments.Length == 1
+                    && attribute.ConstructorArguments[0] is { Kind: TypedConstantKind.Primitive, Value: { } reservedKey })
+                {
+                    (reservedKeys ??= new())[reservedKey] = current;
+                }
+            }
+
             foreach (var member in current.GetMembers())
             {
                 if (member is IPropertySymbol { ExplicitInterfaceImplementations.Length: > 0 } explicitImplementation)
@@ -593,6 +607,14 @@ static class ObjectParser
             if (!suppressed && IsObsoleteError(symbol))
             {
                 diagnostics.Add(ObsoleteErrorDiagnostic(typeName, symbol));
+                valid = false;
+                continue;
+            }
+
+            if (reservedKeys is not null && reservedKeys.TryGetValue((object?)intKey ?? stringKey!, out var reservedOn))
+            {
+                var keyText = intKey?.ToString(CultureInfo.InvariantCulture) ?? SymbolDisplay.FormatLiteral(stringKey!, quote: true);
+                diagnostics.Add(new DiagnosticInfo(Diagnostics.ReservedKey, $"'{typeName}.{symbol.Name}' uses member key {keyText} reserved on '{reservedOn.ToDisplayString()}'.", memberLocation));
                 valid = false;
                 continue;
             }
@@ -2062,7 +2084,7 @@ static class ObjectParser
     }
 
     // [EnumMember(Value = "...")] with a non-null value, the rename EnumAsStringFormatter honors
-    static string? EnumMemberValue(IFieldSymbol field)
+    internal static string? EnumMemberValue(IFieldSymbol field)
     {
         foreach (var attribute in field.GetAttributes())
         {

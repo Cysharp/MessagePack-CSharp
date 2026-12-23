@@ -56,10 +56,16 @@ public sealed class AddMessagePackObjectCodeFixProvider : CodeFixProvider
             {
                 continue;
             }
+            var editor = await DocumentEditor.CreateAsync(offenderDocument, context.CancellationToken).ConfigureAwait(false);
+            AnnotationSyntax.AddMessagePackObject(editor, offenderDeclaration);
+            if (!AnnotationSyntax.TryAddKeyAttributes(editor, offenderDeclaration))
+            {
+                continue;
+            }
             context.RegisterCodeFix(
                 CodeAction.Create(
                     $"Annotate '{offender.Name}' with [MessagePackObject] and [Key]",
-                    cancellationToken => AnnotateOffenderAsync(offenderDocument, offenderDeclaration, cancellationToken),
+                    _ => Task.FromResult(editor.GetChangedDocument().Project.Solution),
                     equivalenceKey: $"AnnotateOffender:{declarationId}"),
                 diagnostic);
         }
@@ -83,13 +89,5 @@ public sealed class AddMessagePackObjectCodeFixProvider : CodeFixProvider
         var editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
         AnnotationSyntax.AddMessagePackObject(editor, declaration);
         return editor.GetChangedDocument();
-    }
-
-    static async Task<Solution> AnnotateOffenderAsync(Document document, TypeDeclarationSyntax declaration, CancellationToken cancellationToken)
-    {
-        var editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
-        AnnotationSyntax.AddMessagePackObject(editor, declaration);
-        AnnotationSyntax.AddKeyAttributes(editor, editor.SemanticModel, declaration);
-        return editor.GetChangedDocument().Project.Solution;
     }
 }
