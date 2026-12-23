@@ -539,6 +539,29 @@ public closed class Pet
 public union IntOrString(int, string);
 ```
 
+### Preserving unknown union cases
+
+An ordinary union skips a case it does not recognize and reads it as `null` or the default struct value. Use `OpenUnion<T>` on a member that an older service needs to forward. Both versions use the same `[tag, payload]` wire format.
+
+```csharp
+[MessagePackObject]
+public class Envelope
+{
+    [Key(0)] public OpenUnion<IUnionSample> Item { get; set; }
+}
+
+var envelope = MessagePackSerializer.Deserialize<Envelope>(bytes);
+if (envelope.Item.IsUnknown)
+{
+    Console.WriteLine($"Forwarding tag {envelope.Item.Tag} ({envelope.Item.RawValue.Length} bytes)");
+}
+var forwarded = MessagePackSerializer.Serialize(envelope);
+```
+
+For a known case, read `Item.Value` or assign `new OpenUnion<IUnionSample>(value)`. A bare `nil` reads as `default(OpenUnion<IUnionSample>)`. An unknown tag followed by `nil` still has `IsUnknown == true`.
+
+Only unknown cases retain a tag and a copy of the raw payload. The serializer writes the tag as an integer and replays the payload byte for byte. As with unknown members, capture rejects circular-reference back-references because their IDs belong to the original message. The union formatter must support `IMessagePackUnionFormatter`. Rebuild assemblies containing generated unions with this version before wrapping them.
+
 ## Unknown members
 
 Like the unknown fields of Protocol Buffers: a `[MessagePackObject]` type can declare one member of type `MessagePackUnknownMembers` (without `[Key]`). The members a newer writer added are kept there and written back on re-serialization, so a service running an older version does not drop the fields it does not know.

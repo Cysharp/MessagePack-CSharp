@@ -17,7 +17,7 @@ namespace MessagePack.Formatters;
 /// An untagged runtime type writes nil and an unknown tag reads as null, as in v3.
 /// New code should declare unions for the source generator; this formatter exists for compatibility.
 /// </summary>
-public sealed partial class ReflectionUnionFormatter<TWriteBuffer, TReadBuffer, T> : IMessagePackFormatter<TWriteBuffer, TReadBuffer, T?>
+public sealed partial class ReflectionUnionFormatter<TWriteBuffer, TReadBuffer, T> : IMessagePackUnionFormatter<TWriteBuffer, TReadBuffer, T?>
 {
     CaseSlot[] cases = null!;
     TypeKeyHashTable<CaseSlot> caseByType = null!; // TypeKeyHashTable: the serializer's add-only Type-keyed cache (open addressing, copy-on-write adds, lock-free reads), see TypeKeyTableBenchmark
@@ -93,7 +93,19 @@ public sealed partial class ReflectionUnionFormatter<TWriteBuffer, TReadBuffer, 
         {
             throw new MessagePackSerializationException("Invalid Union data was detected.");
         }
-        if (caseByTag.TryGetValue(buffer.ReadInt32(), out var slot))
+        var tag = buffer.ReadInt32();
+        if (!TryDeserializeCase(ref buffer, ref state, tag, ref value))
+        {
+            buffer.Skip(); // version tolerance for an unknown case tag
+            value = default;
+        }
+        state.Exit();
+    }
+
+    /// <inheritdoc/>
+    public bool TryDeserializeCase(ref TReadBuffer buffer, ref DeserializeState state, int tag, ref T? value)
+    {
+        if (caseByTag.TryGetValue(tag, out var slot))
         {
             // populate: an existing instance of the case is read into. A declared case need not be assignable to T
             // (v3 allowed it, and a versioned pair of union interfaces declares the other's cases): its tag in a payload
@@ -104,13 +116,9 @@ public sealed partial class ReflectionUnionFormatter<TWriteBuffer, TReadBuffer, 
                 throw new MessagePackSerializationException($"The payload holds the union case '{read.GetType().FullName}', which is declared on '{typeof(T).FullName}' but is not assignable to it.");
             }
             value = (T?)read;
+            return true;
         }
-        else
-        {
-            buffer.Skip(); // version tolerance for an unknown case tag
-            value = default;
-        }
-        state.Exit();
+        return false;
     }
 
     // Both attribute generations are matched by full name (the attribute's own base chain is walked so derived

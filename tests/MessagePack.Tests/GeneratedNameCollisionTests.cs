@@ -355,6 +355,18 @@ public class GeneratedNameCollisionTests
         Assert.Contains(result.GeneratedTrees, static t => System.IO.Path.GetFileName(t.FilePath).StartsWith("Fine") && t.FilePath.EndsWith("Formatter.g.cs"));
     }
 
+    [Fact]
+    public void UnionTypeParameterNamedLikeTheCaseReader_IsRefused()
+    {
+        var result = RunGenerator("""
+            using MessagePack;
+            [MessagePackObject, UnionTag(typeof(Item), 0)] public interface IChoice<TryDeserializeCase> { }
+            [MessagePackObject] public class Item : IChoice<int> { [Key(0)] public int X { get; set; } }
+            """, out var updated);
+        Assert.Empty(updated.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error).Select(static d => d.ToString()));
+        Assert.Contains(result.Diagnostics, static d => d.Id == "MsgPack011" && d.GetMessage().Contains("TryDeserializeCase"));
+    }
+
     // an unread required member whose initializer is not a constant: reported (MsgPack023), and the generated code
     // still compiles with default
     [Fact]

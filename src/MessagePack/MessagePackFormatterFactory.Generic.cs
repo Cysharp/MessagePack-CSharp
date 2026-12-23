@@ -173,6 +173,10 @@ public sealed class GenericFormatterFactory : GenericFormatterFactoryBase
             {
                 return typeof(LazyFormatterFactory<>);
             }
+            if (definition == typeof(OpenUnion<>))
+            {
+                return typeof(OpenUnionFormatterFactory<>);
+            }
 
             // sequence collections (CollectionFormatters.cs)
             if (definition == typeof(LinkedList<>))

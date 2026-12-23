@@ -35,7 +35,7 @@ static class UnionEmitter
         var formatterTypeParameters = model.TypeParameterList.Length == 0
             ? "TWriteBuffer, TReadBuffer"
             : "TWriteBuffer, TReadBuffer, " + model.TypeParameterList;
-        writer.Line($"internal sealed class {model.FormatterName}<{formatterTypeParameters}> : IMessagePackFormatter<TWriteBuffer, TReadBuffer, {valueType}>");
+        writer.Line($"internal sealed class {model.FormatterName}<{formatterTypeParameters}> : IMessagePackUnionFormatter<TWriteBuffer, TReadBuffer, {valueType}>");
         writer.Indent();
         ObjectEmitter.EmitBufferConstraints(writer, ObjectEmitter.Names.Simple);
         foreach (var clause in model.WhereClauses)
@@ -189,7 +189,21 @@ static class UnionEmitter
             {
                 writer.Line("throw new MessagePackSerializationException(\"Invalid Union data was detected.\");");
             }
-            using (writer.Block("switch (buffer.ReadInt32())"))
+            writer.Line("var tag = buffer.ReadInt32();");
+            using (writer.Block("if (!TryDeserializeCase(ref buffer, ref state, tag, ref value))"))
+            {
+                writer.Line("buffer.Skip(); // version tolerance: unknown case tag");
+                writer.Line($"value = {emptyValue};");
+            }
+            writer.Line("state.Exit();");
+        }
+
+        // The open and ordinary forms share case dispatch. Only a genuine tag miss leaves the payload unread.
+        writer.Line();
+        writer.Line($"public bool TryDeserializeCase(ref TReadBuffer buffer, ref DeserializeState state, int tag, ref {valueType} value)");
+        using (writer.OpenScope())
+        {
+            using (writer.Block("switch (tag)"))
             {
                 foreach (var unionCase in model.Cases)
                 {
@@ -247,12 +261,10 @@ static class UnionEmitter
                 }
                 writer.Line("default:");
                 writer.Indent();
-                writer.Line("buffer.Skip(); // version tolerance: unknown case tag");
-                writer.Line($"value = {emptyValue};");
-                writer.Line("break;");
+                writer.Line("return false;");
                 writer.Unindent();
             }
-            writer.Line("state.Exit();");
+            writer.Line("return true;");
         }
 
         body.Dispose();
