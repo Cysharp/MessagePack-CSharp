@@ -557,6 +557,41 @@ var bytes = MessagePackSerializer.Serialize(packet); // includes the members the
 
 It cannot be combined with `AllowCircularReferences`.
 
+## MessagePackAny
+
+Use `MessagePackAny` when services can introduce new payload types independently. Give each contract a stable ID shared by its producers and consumers. An intermediary can inspect the ID and forward the payload without knowing its type.
+
+```csharp
+[MessagePackObject, MessagePackTypeId("game.player.v1")]
+public class Player
+{
+    [Key(0)] public int Id { get; set; }
+}
+
+[MessagePackObject]
+public class Envelope
+{
+    [Key(0)] public MessagePackAny? Body { get; set; }
+}
+
+var envelope = new Envelope { Body = MessagePackAny.Pack(new Player { Id = 42 }) };
+var bytes = MessagePackSerializer.Serialize(envelope);
+
+var received = MessagePackSerializer.Deserialize<Envelope>(bytes);
+if (received.Body is { } body && body.TryUnpack<Player>(out var player))
+{
+    Console.WriteLine(player?.Id);
+}
+var forwarded = MessagePackSerializer.Serialize(received);
+```
+
+The wire format is `[typeId, payload]`. The first element is a UTF-8 string. The second is a MessagePack `bin` containing one independently serialized value. For the player above, those bytes are `91 2A` in hex. Reading the envelope copies the payload and leaves it undecoded. A `nil` envelope is distinct from a packed value whose payload is `nil`.
+
+* `Is<T>()` compares the ID with the one declared on `T` using ordinal comparison. The ID never triggers a CLR type lookup.
+* `TryUnpack<T>` returns false if the ID differs or `T` has no ID. `Unpack<T>` throws on a mismatch. Both throw on malformed matching data, including trailing bytes.
+* `Pack<T>` uses the declared type `T`, including when the runtime type is a subclass. IDs are not inherited. MsgPack117 reports blank IDs, generic declarations and duplicate IDs within one compilation. Coordinate IDs across assemblies and languages.
+* Pass the same serializer options when packing and unpacking, such as `MessagePackSerializerOptions.DefaultAot` for Native AOT. A whole-message processor such as compression runs only on the outer message.
+
 ## Surrogates
 
 For a type you cannot annotate (a third-party type, or one whose constructor enforces invariants), declare a `struct` that is serialized in its place. The target type needs no attribute.

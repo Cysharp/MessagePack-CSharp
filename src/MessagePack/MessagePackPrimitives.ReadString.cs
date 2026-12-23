@@ -34,7 +34,7 @@ public static partial class MessagePackPrimitives
         }
 
         var utf8 = source.Slice(headerSize, byteCount);
-        if (byteCount > MaxStringLength && Utf8CharCount(utf8) > MaxStringLength)
+        if (ExceedsStringLength(utf8))
         {
             // more characters than a string can hold (GetString would fail with OutOfMemoryException): not a value this
             // reader can produce
@@ -75,6 +75,9 @@ public static partial class MessagePackPrimitives
 
     // the longest string the runtime allocates (0x3FFFFFDF characters); a str of more bytes may still decode to fewer
     const int MaxStringLength = 0x3FFFFFDF;
+
+    internal static bool ExceedsStringLength(ReadOnlySpan<byte> utf8) =>
+        utf8.Length > MaxStringLength && Utf8CharCount(utf8) > MaxStringLength;
 
     static int Utf8CharCount(ReadOnlySpan<byte> utf8)
     {

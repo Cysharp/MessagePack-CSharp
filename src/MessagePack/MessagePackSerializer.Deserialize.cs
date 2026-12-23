@@ -63,9 +63,15 @@ public static partial class MessagePackSerializer
             }
         }
 
+        DeserializeUnframed(source, ref value, options, options.RejectTrailingData);
+    }
+
+    // A decoded message or the bin inside MessagePackAny is already plain MessagePack.
+    internal static void DeserializeUnframed<T>(ReadOnlySpan<byte> source, ref T value, MessagePackSerializerOptions options, bool rejectTrailingData)
+    {
         var state = new DeserializeState(options.MaxDepth, source.Length);
         var consumed = DeserializeSpanCore(ref value, source, options, ref state);
-        if (options.RejectTrailingData)
+        if (rejectTrailingData)
         {
             RejectTrailingData(consumed, source.Length);
         }
@@ -411,12 +417,7 @@ public static partial class MessagePackSerializer
             case DecodedMessage.SourceSlice slice:
                 CheckSourceSlice(slice, source.Length);
                 var sliced = source.Slice(slice.Offset, slice.Length);
-                var state = new DeserializeState(options.MaxDepth, sliced.Length);
-                var consumed = DeserializeSpanCore(ref value, sliced, options, ref state);
-                if (rejectTrailingData)
-                {
-                    RejectTrailingData(consumed, sliced.Length);
-                }
+                DeserializeUnframed(sliced, ref value, options, rejectTrailingData);
                 break;
             case DecodedMessage.Buffer buffer:
                 DeserializeBuffer(ref value, in buffer, options, rejectTrailingData);

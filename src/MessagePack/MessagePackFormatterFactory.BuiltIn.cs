@@ -74,6 +74,8 @@ public sealed partial class BuiltInFormatterFactory : MessagePackFormatterFactor
         if (type == typeof(System.Net.IPAddress)) return new IPAddressFormatter<TWriteBuffer, TReadBuffer>();
         if (type == typeof(System.Net.IPEndPoint)) return new IPEndPointFormatter<TWriteBuffer, TReadBuffer>();
 
+        if (type == typeof(MessagePackAny)) return new MessagePackAnyFormatter<TWriteBuffer, TReadBuffer>();
+
         // the retention packet is a member-position marker, not a value type of its own;
         // serving it here (or letting contractless treat it as a POCO) would serialize the
         // container instead of the captured payload it stands for
