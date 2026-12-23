@@ -14,7 +14,7 @@
     <IsRoslynComponent>true</IsRoslynComponent>
     <!-- RS2008: analyzer release tracking files are packaging ceremony, not needed in the lab -->
     <NoWarn>$(NoWarn);RS2008</NoWarn>
-    <!-- demotes the linked KeyNamingPolicy.cs types to internal (see that file) -->
+    <!-- demotes linked public types to internal -->
     <DefineConstants>$(DefineConstants);MESSAGEPACK_SOURCE_GENERATOR</DefineConstants>
   </PropertyGroup>
 
@@ -29,9 +29,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- shared source: compile-time key conversion must match the runtime reflection tier
+    <!-- shared source: compile-time key conversion and alias validation must match the runtime reflection tier
          exactly, so both compile the same file (an analyzer cannot reference MessagePack) -->
     <Compile Include="..\MessagePack\KeyNamingPolicy.cs" Link="KeyNamingPolicy.cs" />
+    <Compile Include="..\MessagePack\EnumAliasAttribute.cs" Link="EnumAliasAttribute.cs" />
   </ItemGroup>
 
 </Project>

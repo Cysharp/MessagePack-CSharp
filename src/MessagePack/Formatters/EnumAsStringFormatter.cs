@@ -1,5 +1,4 @@
-// NOTE: Keeping this complex implementation is not my preference, but we keep the v3 implementation as-is to ensure compatibility.
-// The performance is not necessarily optimized either, but since this is an optional Formatter, I will leave it as is for now.
+// Keep v3's name and value tables for compatibility. [EnumAlias] adds read-only entries.
 
 using SerializerFoundation;
 using System.Diagnostics.CodeAnalysis;
@@ -76,6 +75,29 @@ public sealed class EnumAsStringFormatter<TWriteBuffer, TReadBuffer, T> : IMessa
 
             nameValueMapping[name] = value;
             valueNameMapping[value] = name;
+        }
+
+        // Check aliases after all names are known, including CLR names still accepted by Enum.TryParse
+        // for fields renamed by [EnumMember]. Never put an alias in either write table.
+        foreach (var field in fields)
+        {
+            foreach (var alias in field.GetCustomAttributes<EnumAliasAttribute>())
+            {
+                if (!EnumAliasAttribute.IsValidName(alias.Name))
+                {
+                    throw new ArgumentException($"Invalid [EnumAlias(\"{alias.Name}\")] on '{type}.{field.Name}'. {EnumAliasAttribute.InvalidNameMessage}");
+                }
+                if (nameValueMapping.ContainsKey(alias.Name) || clrToSerializationName?.ContainsKey(alias.Name) == true)
+                {
+                    throw new ArgumentException($"[EnumAlias(\"{alias.Name}\")] on '{type}.{field.Name}' conflicts with another name or alias.");
+                }
+                nameValueMapping.Add(alias.Name, (T)field.GetValue(null)!);
+                if (this.isFlags)
+                {
+                    serializationToClrName ??= new(stringComparer);
+                    serializationToClrName.Add(alias.Name, field.Name);
+                }
+            }
         }
 
         this.nameValueMapping = nameValueMapping;

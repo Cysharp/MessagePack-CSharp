@@ -385,6 +385,27 @@ public class Order
 
 The setting reaches enum members and the enums inside a member's arrays, `Nullable<T>`, lists, sets, dictionaries (keys and values) and other built-in collections. `[EnumMember(Value = "...")]` renames a value, and a `[Flags]` combination is written as `"A, B"`. Reading requires a name; an integer throws.
 
+To keep reading older names after a rename, add an `[EnumAlias]` for each previous spelling. The string formatters always write the current name.
+
+```csharp
+using System.Runtime.Serialization;
+
+public enum ShippingState
+{
+    [EnumAlias("New")]
+    Created,
+
+    [EnumMember(Value = "in-transit")]
+    [EnumAlias("Sent")]
+    [EnumAlias("Dispatched")]
+    Shipped,
+}
+```
+
+The formatter reads `"New"` as `Created` and writes `"Created"`. It accepts `"Sent"`, `"Dispatched"`, `"Shipped"` and `"in-transit"` for `Shipped` and writes `"in-transit"`. Aliases also work inside `[Flags]` combinations separated by `", "`. They have no effect on integer serialization.
+
+An alias must be unique among CLR names, `[EnumMember]` names and other aliases. Matching is case-sensitive unless the formatter uses `ignoreCase: true`. Empty names, surrounding whitespace, commas and strings that parse as a signed or unsigned 64-bit integer are invalid. The source generator reports invalid aliases as MsgPack034 for `EnumAsString` members. The runtime formatter checks them when it is created.
+
 For a single enum type, annotate the enum with `[MessagePackFormatter(typeof(EnumAsStringFormatterFactory<Status>))]`. On a member, the same attribute applies to that member only; the member has to be of the enum type itself, not a collection of it.
 
 ```csharp

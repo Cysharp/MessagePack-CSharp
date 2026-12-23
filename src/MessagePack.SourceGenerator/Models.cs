@@ -125,10 +125,12 @@ public sealed record EnumNamesModel(
     bool IsFlags,
     // one per distinct value, with the last declared name of that value (EnumAsStringFormatter's value table)
     EquatableArray<EnumNameValue> Writes,
-    // one per serialized name, with the last declared member of that name (its name table)
+    // one per accepted name, including [EnumAlias] spellings
     EquatableArray<EnumNameValue> Reads,
     // [Flags] only: CLR name (Member) to serialized name (Name) of the renamed members, for the combinations
-    EquatableArray<EnumNameValue> Renames);
+    EquatableArray<EnumNameValue> Renames,
+    // [Flags] only: additional names translated to CLR names on read
+    EquatableArray<EnumNameValue> Aliases);
 
 public sealed record MemberModel(
     string Name,

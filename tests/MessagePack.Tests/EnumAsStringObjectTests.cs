@@ -215,6 +215,49 @@ public class EnumAsStringObjectTests
     }
 
     [Theory]
+    [InlineData("View", EnumAsStringTricky.Read, "Alias")] // duplicate value keeps its last declared name
+    [InlineData("Edit", EnumAsStringTricky.Write, "write-access")]
+    [InlineData("編集", EnumAsStringTricky.Write, "write-access")]
+    [InlineData("_123", EnumAsStringTricky.@class, "class")]
+    [InlineData("Edit, ユニコード", EnumAsStringTricky.Write | EnumAsStringTricky.Unicode, "write-access, ユニコード")]
+    public void EnumAlias_ReadsOldNamesAndWritesOnlyTheCanonicalName(string alias, EnumAsStringTricky expected, string canonical)
+    {
+        var bytes = V4.Serialize(new[] { alias });
+        var generated = V4.Deserialize<EnumAsStringTrickyHolder>(bytes);
+        Assert.Equal(expected, generated.Value);
+        Assert.Equal(expected, V4.Deserialize<EnumAsStringTrickyHolder>(SingleByteSegments(bytes)).Value);
+        Assert.Equal(V4.Serialize(new[] { canonical }), V4.Serialize(generated));
+
+        var runtime = V4.Deserialize<EnumAsStringTricky>(V4.Serialize(alias), ByEnumAsStringFormatter);
+        Assert.Equal(expected, runtime);
+        Assert.Equal(V4.Serialize(canonical), V4.Serialize(runtime, ByEnumAsStringFormatter));
+        Assert.Equal(V4.Serialize((int)expected), V4.Serialize(expected));
+    }
+
+    [Fact]
+    public void EnumAlias_WithoutRenames_WorksInContainersAndFlags()
+    {
+        var list = V4.Serialize(new Dictionary<string, string[]> { ["Items"] = ["Azure"] });
+        Assert.Equal([EnumAsStringShade.Blue], V4.Deserialize<EnumAsStringSequence>(list).Items);
+        Assert.Equal([EnumAsStringShade.Blue], V4.Deserialize<EnumAsStringSequenceReflected>(list).Items);
+
+        var flags = V4.Serialize(new Dictionary<string, string> { ["Flags"] = "View, Write" });
+        const EnumAsStringPermission Both = EnumAsStringPermission.Read | EnumAsStringPermission.Write;
+        Assert.Equal(Both, V4.Deserialize<EnumAsStringPoco>(flags).Flags);
+        Assert.Equal(Both, V4.Deserialize<EnumAsStringPocoReflected>(flags).Flags);
+    }
+
+    [Theory]
+    [InlineData("edit")]
+    [InlineData("View,Edit")] // the same ", " separator as [EnumMember] renames
+    [InlineData("View, Missing")]
+    public void EnumAlias_RejectsUnrecognizedNames(string name)
+    {
+        Assert.Throws<MessagePackSerializationException>(() => V4.Deserialize<EnumAsStringTrickyHolder>(V4.Serialize(new[] { name })));
+        Assert.Throws<MessagePackSerializationException>(() => V4.Deserialize<EnumAsStringTricky>(V4.Serialize(name), ByEnumAsStringFormatter));
+    }
+
+    [Theory]
     [InlineData("None")]
     [InlineData("Alias")]
     [InlineData("Read")]                       // the alias's other name, still a declared one
@@ -354,6 +397,33 @@ public class EnumAsStringObjectTests
         Assert.Throws<ArgumentException>(() => new EnumAsStringFormatter<SerializerFoundation.CompatibleArrayPoolListWriteBuffer, SerializerFoundation.CompatibleReadOnlySpanReadBuffer, EnumAsStringDuplicated>());
     }
 
+    [Theory]
+    [InlineData("""[EnumAlias("B")] A, B""")]
+    [InlineData("""[EnumMember(Value = "other")] A, [EnumAlias("A")] B""")]
+    [InlineData("""[EnumAlias("other")] A, [EnumMember(Value = "other")] B""")]
+    [InlineData("""[EnumAlias("old")] A, [EnumAlias("old")] B""")]
+    [InlineData("""[EnumAlias("old"), EnumAlias("old")] A""")]
+    [InlineData("""[EnumAlias("")] A""")]
+    [InlineData("[EnumAlias(null)] A")]
+    [InlineData("""[EnumAlias(" A")] A""")]
+    [InlineData("""[EnumAlias("A, B")] C""")]
+    [InlineData("""[EnumAlias("-1")] A""")]
+    [InlineData("""[EnumAlias("18446744073709551615")] A""")]
+    public void InvalidEnumAlias_IsMsgPack034(string members)
+    {
+        var result = Run($$"""
+            using System.Runtime.Serialization;
+            public enum Status { {{members}} }
+            [MessagePackObject(true, EnumAsString = true)] public class Probe { public List<Status?> Value { get; set; } }
+            """);
+
+        var diagnostic = Assert.Single(result.Diagnostics, static d => d.Id == "MsgPack034");
+        Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity);
+        Assert.Contains("'Probe.Value'", diagnostic.GetMessage());
+        Assert.Contains("[EnumAlias(", diagnostic.GetMessage());
+        Assert.DoesNotContain(result.GeneratedTrees, static t => t.FilePath.Contains("ProbeFormatter", StringComparison.Ordinal));
+    }
+
     // a rename that equals another member's own name is accepted by both tiers (last declared wins, as in v3)
     [Fact]
     public void RenameOntoAnotherMembersName_IsNotReported()
@@ -404,6 +474,7 @@ public enum EnumAsStringShade
 {
     Red,
     Green,
+    [EnumAlias("Azure")]
     Blue,
 }
 
@@ -411,6 +482,7 @@ public enum EnumAsStringShade
 public enum EnumAsStringPermission
 {
     None = 0,
+    [EnumAlias("View")]
     Read = 1,
     Write = 2,
 }
@@ -564,8 +636,11 @@ public class EnumAsStringPlainCollectionsReflected
 public enum EnumAsStringTricky
 {
     None = 0,
+    [EnumAlias("View")]
     Read = 1,
+    [EnumAlias("Edit")]
     [EnumMember(Value = "write-access")]
+    [EnumAlias("編集")]
     Write = 2,
     ReadWrite = 3,
     Alias = 1,
@@ -573,6 +648,7 @@ public enum EnumAsStringTricky
     Unicode = 4,
     [EnumMember(Value = "a-member-name-long-enough-for-the-str8-header")]
     Long = 8,
+    [EnumAlias("_123")]
     @class = 16,
 }
 

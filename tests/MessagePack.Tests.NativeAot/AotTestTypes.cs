@@ -232,6 +232,7 @@ public enum AotShade
 {
     Red,
     Green,
+    [EnumAlias("Azure")]
     Blue,
 }
 
