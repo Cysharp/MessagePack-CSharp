@@ -441,7 +441,8 @@ static class ObjectEmitter
         var enumType = model.EnumTypeName;
         var writes = model.Writes.AsArray();
         var reads = model.Reads.AsArray();
-        var translates = model.Renames.Length > 0;
+        var translatesWrites = model.Renames.Length > 0;
+        var translatesReads = translatesWrites || model.Aliases.Length > 0;
 
         // a nested one serves a private enum (CS0051 above private) and only its containing type's formatter uses it
         writer.Line($"{(model.Nested ? "private" : "internal")} sealed class {model.FormatterName}<TWriteBuffer, TReadBuffer> : {N.Formatter}<TWriteBuffer, TReadBuffer, {enumType}>");
@@ -541,7 +542,7 @@ static class ObjectEmitter
                     }
                 }
                 writer.Line("// numeric text or a combination of names");
-                writer.Line(translates
+                writer.Line(translatesReads
                     ? "var clrNames = name.IndexOf(\", \", global::System.StringComparison.Ordinal) >= 0 ? TranslateNames(name, toClr: true) : name;"
                     : "var clrNames = name;");
                 using (writer.Block($"if (!global::System.Enum.TryParse<{enumType}>(clrNames, false, out var parsed))"))
@@ -556,12 +557,12 @@ static class ObjectEmitter
             using (writer.OpenScope())
             {
                 writer.Line("var names = value.ToString();");
-                writer.Line(translates
+                writer.Line(translatesWrites
                     ? "return names.IndexOf(\", \", global::System.StringComparison.Ordinal) >= 0 ? TranslateNames(names, toClr: false) : names;"
                     : "return names;");
             }
 
-            if (translates)
+            if (translatesReads)
             {
                 // a [Flags] combination: Enum spells it in CLR names, the wire in the renamed ones
                 writer.Line();
@@ -576,12 +577,17 @@ static class ObjectEmitter
                         {
                             writer.Line("element = element.Substring(1);");
                         }
-                        writer.Line("elements[i] = toClr ? ToClrName(element) : ToSerializedName(element);");
+                        writer.Line(translatesWrites
+                            ? "elements[i] = toClr ? ToClrName(element) : ToSerializedName(element);"
+                            : "elements[i] = ToClrName(element);");
                     }
                     writer.Line("return string.Join(\", \", elements);");
                 }
-                EmitNameSwitch(writer, "ToClrName", model.Renames.AsArray().GroupBy(static r => r.Name, StringComparer.Ordinal).Select(static g => (From: g.Key, To: g.Last().Member)));
-                EmitNameSwitch(writer, "ToSerializedName", model.Renames.AsArray().Select(static r => (From: r.Member, To: r.Name)));
+                EmitNameSwitch(writer, "ToClrName", model.Renames.AsArray().Concat(model.Aliases.AsArray()).GroupBy(static r => r.Name, StringComparer.Ordinal).Select(static g => (From: g.Key, To: g.Last().Member)));
+                if (translatesWrites)
+                {
+                    EmitNameSwitch(writer, "ToSerializedName", model.Renames.AsArray().Select(static r => (From: r.Member, To: r.Name)));
+                }
             }
         }
 

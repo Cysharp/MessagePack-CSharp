@@ -807,17 +807,17 @@ static class ObjectParser
                     continue;
                 }
                 (string Container, string Enum)? blocked = null;
-                (string Enum, string Name)? duplicated = null;
-                enumNames[i] = BuildEnumNameNode(entries[i].Type, context.SemanticModel.Compilation, allowPrivate ? type : null, enumNamesModels, ref blocked, ref duplicated);
+                (DiagnosticDescriptor Descriptor, string Message)? nameError = null;
+                enumNames[i] = BuildEnumNameNode(entries[i].Type, context.SemanticModel.Compilation, allowPrivate ? type : null, enumNamesModels, ref blocked, ref nameError);
                 if (blocked is { } at)
                 {
                     var enumName = at.Enum.Replace("global::", "");
                     diagnostics.Add(new DiagnosticInfo(Diagnostics.EnumAsStringUnreachable, $"'{typeName}.{entries[i].Name}': EnumAsString cannot reach the enum '{enumName}' inside '{at.Container.Replace("global::", "")}', whose formatter takes no nested formatter from outside (tuples, ILookup, multi-dimensional arrays and custom collections do not), so it would stay an integer. Annotate the enum with [MessagePackFormatter(typeof(EnumAsStringFormatterFactory<{enumName}>))] to write it by name everywhere, or give the member a [MessagePackFormatter] of its own.", entries[i].Location));
                     unreachable = true;
                 }
-                if (duplicated is { } twice)
+                if (nameError is { } error)
                 {
-                    diagnostics.Add(new DiagnosticInfo(Diagnostics.EnumAsStringDuplicateName, $"'{typeName}.{entries[i].Name}': EnumAsString cannot write the enum '{twice.Enum.Replace("global::", "")}' by name: more than one of its members carries [EnumMember(Value = \"{twice.Name}\")], so that name would read back as only one of them (EnumAsStringFormatter refuses the enum). Give each member its own name.", entries[i].Location));
+                    diagnostics.Add(new DiagnosticInfo(error.Descriptor, $"'{typeName}.{entries[i].Name}': {error.Message}", entries[i].Location));
                     unreachable = true;
                 }
             }
@@ -1842,7 +1842,7 @@ static class ObjectParser
     // any type argument of its own saying so (`class StatusList : List<Status>`), which the walk cannot enter at all.
     // Each enum leaf registers its generated name formatter in `names` (see EnumNamesFormatter).
     // `probing` is the recursion guard of that element probe (a type that enumerates itself, `Node : IEnumerable<Node>`).
-    internal static EnumNameNode? BuildEnumNameNode(ITypeSymbol type, Compilation compilation, INamedTypeSymbol? privateScope, Dictionary<string, EnumNamesModel> names, ref (string Container, string Enum)? blocked, ref (string Enum, string Name)? duplicated, HashSet<ISymbol>? probing = null)
+    internal static EnumNameNode? BuildEnumNameNode(ITypeSymbol type, Compilation compilation, INamedTypeSymbol? privateScope, Dictionary<string, EnumNamesModel> names, ref (string Container, string Enum)? blocked, ref (DiagnosticDescriptor Descriptor, string Message)? nameError, HashSet<ISymbol>? probing = null)
     {
         switch (type)
         {
@@ -1851,15 +1851,12 @@ static class ObjectParser
                 {
                     return null;
                 }
-                if (DuplicatedEnumMemberValue(enumType) is { } name)
-                {
-                    duplicated ??= (enumType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), name);
-                }
+                nameError ??= ValidateEnumNames(enumType);
                 return new EnumNameNode(enumType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), null, new EquatableArray<string>([]), "", false, false, null, null,
                     NameFormatter: EnumNamesFormatter(enumType, compilation, privateScope, names));
             case IArrayTypeSymbol array:
             {
-                var element = BuildEnumNameNode(array.ElementType, compilation, privateScope, names, ref blocked, ref duplicated, probing);
+                var element = BuildEnumNameNode(array.ElementType, compilation, privateScope, names, ref blocked, ref nameError, probing);
                 if (element is null)
                 {
                     return null;
@@ -1877,7 +1874,7 @@ static class ObjectParser
                 EnumNameNode? reached = null;
                 for (int i = 0; i < slots.Length; i++)
                 {
-                    slots[i] = BuildEnumNameNode(named.TypeArguments[i], compilation, privateScope, names, ref blocked, ref duplicated, probing);
+                    slots[i] = BuildEnumNameNode(named.TypeArguments[i], compilation, privateScope, names, ref blocked, ref nameError, probing);
                     reached ??= slots[i];
                 }
                 if (reached is null)
@@ -1944,8 +1941,8 @@ static class ObjectParser
                         continue;
                     }
                     (string Container, string Enum)? elementBlocked = null;
-                    (string Enum, string Name)? elementDuplicated = null;
-                    var element = BuildEnumNameNode(implemented.TypeArguments[0], compilation, privateScope, new Dictionary<string, EnumNamesModel>(StringComparer.Ordinal), ref elementBlocked, ref elementDuplicated, probing);
+                    (DiagnosticDescriptor Descriptor, string Message)? elementNameError = null;
+                    var element = BuildEnumNameNode(implemented.TypeArguments[0], compilation, privateScope, new Dictionary<string, EnumNamesModel>(StringComparer.Ordinal), ref elementBlocked, ref elementNameError, probing);
                     if (element is not null)
                     {
                         return FirstEnum(element);
@@ -1999,6 +1996,8 @@ static class ObjectParser
         var reads = new List<EnumNameValue>();
         var readIndex = new Dictionary<string, int>(StringComparer.Ordinal);
         var renames = new List<EnumNameValue>();
+        var isFlags = HasAttribute(enumType, "System.FlagsAttribute");
+        var flagAliases = new List<EnumNameValue>();
         foreach (var field in enumType.GetMembers().OfType<IFieldSymbol>())
         {
             if (!field.IsStatic || !field.HasConstantValue || field.ConstantValue is not { } constant)
@@ -2033,8 +2032,20 @@ static class ObjectParser
                 readIndex.Add(name, reads.Count);
                 reads.Add(new EnumNameValue(member, name));
             }
+            List<string>? aliases = null;
+            CollectEnumAliases(field, ref aliases);
+            if (aliases is not null)
+            {
+                foreach (var alias in aliases)
+                {
+                    reads.Add(new EnumNameValue(member, alias));
+                    if (isFlags)
+                    {
+                        flagAliases.Add(new EnumNameValue(field.Name, alias));
+                    }
+                }
+            }
         }
-        var isFlags = HasAttribute(enumType, "System.FlagsAttribute");
         return new EnumNamesModel(
             enumTypeName,
             formatterName,
@@ -2042,23 +2053,63 @@ static class ObjectParser
             isFlags,
             new EquatableArray<EnumNameValue>([.. writes]),
             new EquatableArray<EnumNameValue>([.. reads]),
-            new EquatableArray<EnumNameValue>(isFlags ? [.. renames] : []));
+            new EquatableArray<EnumNameValue>(isFlags ? [.. renames] : []),
+            new EquatableArray<EnumNameValue>([.. flagAliases]));
     }
 
-    // an [EnumMember] value two members share: EnumAsStringFormatter refuses the enum at construction (ArgumentException,
-    // as v3 did), where a generated table would quietly read the name back as the last of them, so the generator refuses
-    // it too (MsgPack031). A rename that equals another member's own name passes in both tiers, last declared wins.
-    static string? DuplicatedEnumMemberValue(INamedTypeSymbol enumType)
+    // Match EnumAsStringFormatter's constructor. As in v3, a rename may match a CLR name, but
+    // two [EnumMember] renames cannot match. Aliases must be distinct from both sets of names.
+    static (DiagnosticDescriptor Descriptor, string Message)? ValidateEnumNames(INamedTypeSymbol enumType)
     {
         var values = new HashSet<string>(StringComparer.Ordinal);
+        List<string>? aliases = null;
         foreach (var field in enumType.GetMembers().OfType<IFieldSymbol>())
         {
-            if (field.IsStatic && field.HasConstantValue && EnumMemberValue(field) is { } value && !values.Add(value))
+            if (!field.IsStatic || !field.HasConstantValue)
             {
-                return value;
+                continue;
+            }
+            if (EnumMemberValue(field) is { } value && !values.Add(value))
+            {
+                return (Diagnostics.EnumAsStringDuplicateName, $"EnumAsString cannot write the enum '{enumType}' by name: more than one of its members carries [EnumMember(Value = \"{value}\")], so that name would read back as only one of them (EnumAsStringFormatter refuses the enum). Give each member its own name.");
+            }
+            CollectEnumAliases(field, ref aliases);
+        }
+        if (aliases is not null)
+        {
+            foreach (var field in enumType.GetMembers().OfType<IFieldSymbol>())
+            {
+                if (field.IsStatic && field.HasConstantValue)
+                {
+                    values.Add(field.Name);
+                }
+            }
+            foreach (var alias in aliases)
+            {
+                if (!EnumAliasAttribute.IsValidName(alias))
+                {
+                    return (Diagnostics.InvalidEnumAlias, $"Invalid [EnumAlias(\"{alias}\")] on '{enumType}'. {EnumAliasAttribute.InvalidNameMessage}");
+                }
+                if (!values.Add(alias))
+                {
+                    return (Diagnostics.InvalidEnumAlias, $"[EnumAlias(\"{alias}\")] on '{enumType}' conflicts with another name or alias.");
+                }
             }
         }
         return null;
+    }
+
+    static void CollectEnumAliases(IFieldSymbol field, ref List<string>? aliases)
+    {
+        foreach (var attribute in field.GetAttributes())
+        {
+            if (attribute.AttributeClass?.ToDisplayString() == "MessagePack.EnumAliasAttribute")
+            {
+                var alias = attribute.ConstructorArguments.Length == 1
+                    && attribute.ConstructorArguments[0] is { Kind: TypedConstantKind.Primitive, Value: string text } ? text : "";
+                (aliases ??= []).Add(alias);
+            }
+        }
     }
 
     // [EnumMember(Value = "...")] with a non-null value, the rename EnumAsStringFormatter honors

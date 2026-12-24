@@ -472,6 +472,18 @@ public class AotSerializationTests
         Assert.Equal(Json, V4.ConvertToJson(V4.Serialize(V4.Deserialize<AotEnumAsStringPoco>(bytes, Options), Options)));
     }
 
+    [Fact]
+    public void EnumAliasIsReadOnly()
+    {
+        var bytes = V4.ConvertFromJson("""{"Single":"Azure","List":["Azure"]}""");
+        var model = V4.Deserialize<AotEnumAsStringPoco>(bytes, Options);
+        Assert.Equal(AotShade.Blue, model.Single);
+        Assert.Equal([AotShade.Blue], model.List);
+        var json = V4.ConvertToJson(V4.Serialize(model, Options));
+        Assert.Contains("\"Blue\"", json);
+        Assert.DoesNotContain("Azure", json);
+    }
+
     // unregistered type must fail with the resolver's exception, not an AOT crash
     // (List<int> no longer qualifies: primitive Lists are hardwired in BuiltIn since the
     // collection-family work; a List of a user type still needs GenericFormatterFactory)

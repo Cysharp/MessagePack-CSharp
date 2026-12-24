@@ -138,6 +138,39 @@ public class EnumAsStringFormatterTests
     }
 
     [Fact]
+    public void EnumAlias_UsesTheConfiguredCaseComparison()
+    {
+        var ci = new MessagePackSerializerOptions(new MessagePackFormatterResolver(
+            [new GenericEnumAsStringFormatterFactory(ignoreCase: true), MessagePackFormatterFactory.Default]));
+        var lower = MessagePackSerializer.Serialize("edit");
+        Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.Deserialize<EnumAsStringTricky>(lower, options));
+        Assert.Equal(EnumAsStringTricky.Write, MessagePackSerializer.Deserialize<EnumAsStringTricky>(lower, ci));
+        Assert.Equal(EnumAsStringTricky.ReadWrite, MessagePackSerializer.Deserialize<EnumAsStringTricky>(MessagePackSerializer.Serialize("view, EDIT"), ci));
+    }
+
+    enum DuplicateAlias { [EnumAlias("old")] A, [EnumAlias("old")] B }
+    enum AliasMatchesWireName { [EnumAlias("other")] A, [EnumMember(Value = "other")] B }
+    enum AliasMatchesClrName { [EnumMember(Value = "other")] A, [EnumAlias("A")] B }
+    enum CaseSensitiveAlias { [EnumAlias("b")] A, B }
+    enum NumericAlias { [EnumAlias("99")] A }
+    enum CommaAlias { [EnumAlias("A, B")] C }
+
+    [Fact]
+    public void EnumAlias_RejectsAmbiguousNamesAtConstruction()
+    {
+        static void Create<T>(bool ignoreCase = false) where T : struct, Enum =>
+            _ = new EnumAsStringFormatter<SerializerFoundation.CompatibleArrayPoolListWriteBuffer, SerializerFoundation.CompatibleReadOnlySpanReadBuffer, T>(ignoreCase);
+
+        Assert.Throws<ArgumentException>(() => Create<DuplicateAlias>());
+        Assert.Throws<ArgumentException>(() => Create<AliasMatchesWireName>());
+        Assert.Throws<ArgumentException>(() => Create<AliasMatchesClrName>());
+        Assert.Throws<ArgumentException>(() => Create<NumericAlias>());
+        Assert.Throws<ArgumentException>(() => Create<CommaAlias>());
+        Create<CaseSensitiveAlias>();
+        Assert.Throws<ArgumentException>(() => Create<CaseSensitiveAlias>(ignoreCase: true));
+    }
+
+    [Fact]
     public void UnknownNames_ThrowSerializationException()
     {
         var unknown = MessagePackSerializer.Serialize("NotAName", options);
