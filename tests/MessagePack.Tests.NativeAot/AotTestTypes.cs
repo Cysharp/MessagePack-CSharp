@@ -15,7 +15,7 @@ public class AotIntKeyPoco
 public class AotStringKeyPoco
 {
     [Key("id")] public int Id { get; set; }
-    [Key("name")] public string? Name { get; set; }
+    [Key("name"), KeyAlias("oldName")] public string? Name { get; set; }
 }
 
 [MessagePackObject]

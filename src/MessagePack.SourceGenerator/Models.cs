@@ -170,6 +170,8 @@ public sealed record MemberModel(
     // and its emitted identifiers carry UniqueId instead of the (now ambiguous) name
     string? BaseCastType = null,
     string? UniqueId = null,
+    // [KeyAlias] adds names to the reader only. Constructor binding and writing use StringKey.
+    EquatableArray<string> KeyAliases = default,
     // map mode, a key qualified by a GENERIC declaring type: v3 wrote the closed FullName
     // ("Ns.Middle`1[[System.Int32, <assembly>]].X"); its invariant prefix ("Ns.Middle`1[") and suffix ("].X") match
     // that spelling on read next to the definition spelling the StringKey carries

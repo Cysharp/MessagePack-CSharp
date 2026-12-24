@@ -200,6 +200,19 @@ All public instance members (fields as well as properties) are serialized. To le
 
 Should you use an indexed key or a string key? We recommend indexed keys for faster serialization and a more compact binary. String keys carry the member names, which helps when debugging and when other languages read the data.
 
+When you rename a string key, add `[KeyAlias]` for each old name you still need to read. This type reads `"displayName"`, `"name"` or `"userName"` and always writes `"displayName"`.
+
+```csharp
+[MessagePackObject]
+public class Profile
+{
+    [Key("displayName"), KeyAlias("name"), KeyAlias("userName")]
+    public string DisplayName { get; set; } = "";
+}
+```
+
+Aliases also work with `[MessagePackObject(true)]` and `KeyNamingPolicy`. The naming policy applies only to the current member name. Aliases match exactly as written and must be unique across all keys and aliases in the type. A map that supplies the same member twice, even under different names, throws `MessagePackSerializationException`.
+
 Be careful about versioning when a class changes.
 
 * A member whose key is missing from the data keeps the value the type gives it: its initializer, or `default`. An `init` member is the exception and always falls back to `default`; see [`init` and `required` members](#init-and-required-members). A `required` member, or a constructor parameter without a default value, that is missing throws.

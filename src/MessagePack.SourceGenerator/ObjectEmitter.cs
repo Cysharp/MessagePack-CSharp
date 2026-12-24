@@ -281,7 +281,7 @@ static class ObjectEmitter
             if (model.IsStringKey && model.UnknownMembersName is not null)
             {
                 // the packet replay refuses a transplanted entry whose key this type declares (see WriteUnknownStringKeyed)
-                var keys = model.Members.AsArray().Select(static m => "new byte[] { " + string.Join(", ", Encoding.UTF8.GetBytes(m.StringKey).Select(static b => $"0x{b:x2}")) + " }");
+                var keys = ReadKeys(model).Select(static e => "new byte[] { " + string.Join(", ", e.Utf8.Select(static b => $"0x{b:x2}")) + " }");
                 writer.Line($"static readonly byte[][] declaredKeysUtf8 = new byte[][] {{ {string.Join(", ", keys)} }};");
             }
 
@@ -1439,6 +1439,21 @@ static class ObjectEmitter
         writer.Line();
     }
 
+    // Every spelling shares its member's index for duplicate detection and required-member checks.
+    // ObjectParser validates uniqueness across all keys and aliases before emission.
+    static IEnumerable<(MemberModel Member, int Index, byte[] Utf8)> ReadKeys(ObjectModel model)
+    {
+        for (int index = 0; index < model.Members.Length; index++)
+        {
+            var member = model.Members[index];
+            yield return (member, index, Encoding.UTF8.GetBytes(member.StringKey));
+            foreach (var alias in member.KeyAliases.AsArray())
+            {
+                yield return (member, index, Encoding.UTF8.GetBytes(alias));
+            }
+        }
+    }
+
     // Length-first embedded automata for the string-key match (MapKeyMatchBenchmark,
     // 16 members: 1.20ns/key in-order vs 3.87 for the SequenceEqual chain). The root switch pins the key length,
     // so every compare is an exact-width little-endian constant (the JIT only unrolls SequenceEqual for literals <= 8
@@ -1449,25 +1464,14 @@ static class ObjectEmitter
     // every fall-through path reaches the caller's unknown-key skip.
     static void EmitStringKeyAutomata(CodeWriter writer, ObjectModel model, bool wideMemberTable, Action<CodeWriter, MemberModel> emitMemberRead)
     {
-        // first declaration wins on duplicate keys, mirroring the old first-match chain
-        var entries = new List<(MemberModel Member, int Index, byte[] Utf8)>();
-        var seenKeys = new HashSet<string>();
-        for (int index = 0; index < model.Members.Length; index++)
-        {
-            var member = model.Members[index];
-            if (seenKeys.Add(member.StringKey))
-            {
-                entries.Add((member, index, Encoding.UTF8.GetBytes(member.StringKey)));
-            }
-        }
-        if (entries.Count == 0)
+        if (model.Members.Length == 0)
         {
             return; // memberless map type: every key takes the unknown-key skip
         }
 
         using (writer.Block("switch (byteCount)"))
         {
-            foreach (var bucket in entries.GroupBy(static e => e.Utf8.Length).OrderBy(static g => g.Key))
+            foreach (var bucket in ReadKeys(model).GroupBy(static e => e.Utf8.Length).OrderBy(static g => g.Key))
             {
                 writer.Line($"case {bucket.Key}:");
                 writer.Indent();
@@ -1521,7 +1525,7 @@ static class ObjectEmitter
         if (candidates.Length == 1)
         {
             var (member, index, utf8) = candidates[0];
-            using (writer.Block($"if ({KeyCondition(utf8, reads, readIndex)}) // \"{Escape(member.StringKey)}\""))
+            using (writer.Block($"if ({KeyCondition(utf8, reads, readIndex)}) // \"{Escape(Encoding.UTF8.GetString(utf8))}\""))
             {
                 EmitKeyLeaf(writer, member, index, wideMemberTable, emitMemberRead);
             }
@@ -1539,8 +1543,8 @@ static class ObjectEmitter
                 {
                     // the reads cover the whole key and every one of them has matched: distinct members cannot share
                     // the last one, the leaf's continue ends the case
-                    var (member, index, _) = group.First();
-                    writer.Line($"// \"{Escape(member.StringKey)}\"");
+                    var (member, index, utf8) = group.First();
+                    writer.Line($"// \"{Escape(Encoding.UTF8.GetString(utf8))}\"");
                     EmitKeyLeaf(writer, member, index, wideMemberTable, emitMemberRead);
                 }
                 else

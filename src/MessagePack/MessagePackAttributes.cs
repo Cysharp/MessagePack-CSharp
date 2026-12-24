@@ -71,6 +71,24 @@ public sealed class MessagePackObjectAttribute : Attribute
     public OmitWritingMembersPolicy OmitWritingMembers { get; set; }
 }
 
+/// <summary>
+/// Accepts an additional map key when reading a member of a <see cref="MessagePackObjectAttribute"/> type.
+/// The writer always uses the member's string <see cref="KeyAttribute"/> or its name under the naming policy.
+/// Each alias is matched verbatim and must be unique among all keys and aliases of the type.
+/// </summary>
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Field, AllowMultiple = true, Inherited = true)]
+public sealed class KeyAliasAttribute : Attribute
+{
+    /// <summary>The additional map key accepted when reading.</summary>
+    public string Name { get; }
+
+    /// <summary>Accepts <paramref name="name"/> as an additional map key for this member.</summary>
+    public KeyAliasAttribute(string name)
+    {
+        this.Name = name ?? throw new ArgumentNullException(nameof(name));
+    }
+}
+
 /// <summary>Assigns the array index or map key of a member in a <see cref="MessagePackObjectAttribute"/> type.</summary>
 [AttributeUsage(AttributeTargets.Property | AttributeTargets.Field, AllowMultiple = false, Inherited = true)]
 public class KeyAttribute : Attribute
