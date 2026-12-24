@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.IO.Pipelines;
+using NativeCompressions;
 using Xunit;
 using V4 = MessagePack.MessagePackSerializer;
 using V4Options = MessagePack.MessagePackSerializerOptions;
@@ -16,6 +17,7 @@ public class ProcessorCombinationTests
     static readonly V4Options Lz4Block = V4Options.Default.WithLz4Block();
     static readonly V4Options Lz4BlockArray = V4Options.Default.WithLz4BlockArray();
     static readonly V4Options Lz4Frame = V4Options.Default.WithLz4Frame();
+    static readonly V4Options ZstdFrame = V4Options.Default.WithZstandardFrame();
 
     static PipeReader Feed(byte[] bytes) => PipeReader.Create(new ReadOnlySequence<byte>(bytes));
 
@@ -87,6 +89,39 @@ public class ProcessorCombinationTests
         var pipe = new Pipe();
         await Assert.ThrowsAsync<NotSupportedException>(() => V4.SerializeElementsAsync(pipe.Writer, new[] { 1, 2 }, 2, Lz4Frame));
         await Assert.ThrowsAsync<NotSupportedException>(async () => await ReadElementsAsync<int>(V4.Serialize(new[] { 1, 2 }, Lz4Frame), Lz4Frame));
+    }
+
+    // What the README offers instead: the caller's own stream does the compression around the element stream, and the
+    // options carry no processor. The frame is the one the whole-message entry points write and read.
+    [Fact]
+    public async Task ContainerProcessor_ElementStream_ThroughTheCallersStream()
+    {
+        var values = Enumerable.Range(0, 5000).Select(static i => $"item-{i}").ToArray();
+
+        await Check(Lz4Frame, static s => new LZ4Stream(s, new LZ4Decoder(), true), static s => new LZ4Stream(s, new LZ4Encoder(), true));
+        await Check(ZstdFrame, static s => new ZstandardStream(s, new ZstandardDecoder(), true), static s => new ZstandardStream(s, new ZstandardEncoder(), true));
+
+        async Task Check(V4Options framed, Func<Stream, Stream> decompress, Func<Stream, Stream> compress)
+        {
+            // a frame written whole, read element by element
+            var read = new List<string>();
+            using (var stream = decompress(new MemoryStream(V4.Serialize(values, framed))))
+            {
+                await foreach (var element in V4.DeserializeElementsAsync<string>(stream))
+                {
+                    read.Add(element);
+                }
+            }
+            Assert.Equal(values, read);
+
+            // written element by element, read whole
+            var output = new MemoryStream();
+            using (var stream = compress(output))
+            {
+                await V4.SerializeElementsAsync(stream, values, values.Length);
+            }
+            Assert.Equal(values, V4.Deserialize<string[]>(output.ToArray(), framed));
+        }
     }
 
     // ---- MaxDepth = 0 ----

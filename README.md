@@ -898,6 +898,24 @@ The decompressed size of one message is capped at 64 MB by default; each method 
 
 Compression is very effective when the data holds many objects with string keys, an array of them for example, because the same names repeat. With int keys you cannot expect as much. So rather than relying on compression, we recommend int keys, which keep the names from repeating in the first place. Compression also costs time, so measure the effect on your own data.
 
+### Reading a compressed array element by element
+
+A compressed message is decompressed as a whole before it is read, so the buffer is as large as the message. `SerializeElementsAsync` and `DeserializeElementsAsync` do not take `WithLz4Frame()` or `WithZstandardFrame()` options either, because the array is inside the frame. When the message is one large array, decompress with a stream of your own and pass options without compression:
+
+```csharp
+// bytes were written with MessagePackSerializer.Serialize(items, ZstdFrameOptions)
+using var zstd = new ZstandardStream(new MemoryStream(bytes), CompressionMode.Decompress);
+
+await foreach (var item in MessagePackSerializer.DeserializeElementsAsync<Item>(zstd))
+{
+    Handle(item);
+}
+```
+
+This buffers one element at a time. Writing works the same way: `SerializeElementsAsync` into a compression stream produces a frame that `Deserialize<Item[]>(bytes, ZstdFrameOptions)` reads.
+
+The stream is yours, so `maxDecompressedSize` does not apply; `MaxBufferedMessageSize` still caps each element. `ZstandardStream` above is the one in `System.IO.Compression` on .NET 11. Below .NET 11, and for LZ4, NativeCompressions has `ZstandardStream` and `LZ4Stream`.
+
 ## Hints to achieve maximum performance
 
 MessagePack for C# prioritizes performance by default. Some options trade performance for convenience.
@@ -1016,6 +1034,8 @@ await foreach (var e in MessagePackSerializer.DeserializeElementsAsync<Event>(st
 ```
 
 If a message cannot be read, the enumeration throws `MessagePackSerializationException` and ends. Over a `PipeReader` or a seekable `Stream`, a complete message that does not deserialize as `T` has been consumed, so a new enumeration continues with the message after it. In every other case there is no position to continue from, so stop reading that stream: bytes that are not MessagePack, a message that is cut off or larger than `MaxBufferedMessageSize`, a non-seekable `Stream`, and any failure inside an element stream.
+
+The element methods throw `NotSupportedException` with `WithLz4Frame()` or `WithZstandardFrame()` options. See [Reading a compressed array element by element](#reading-a-compressed-array-element-by-element).
 
 ### Length-prefixed framing
 
