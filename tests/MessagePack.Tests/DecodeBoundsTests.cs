@@ -56,10 +56,12 @@ public sealed unsafe class DecodeBoundsTests : IDisposable
     [Fact]
     public void Int32() => Check<int, Int32ElementCodec>(
         i => i % 100, i => 1000 + i, i => -1000 - i, i => 100_000 + i, i => -100_000 - i,
+        i => i % 2 == 0 ? 128 + i % 128 : -33 - i % 96, i => (i % 4) switch { 0 => -1, 1 => 200, 2 => -300, _ => i * 100_000 },
         i => i % 7 == 0 ? 5 : 1000 + i, i => i % 7 == 0 ? 1000 : 100_000 + i, i => i * 104_729);
 
     [Fact]
     public void UInt32() => Check<uint, UInt32ElementCodec>(
+        i => (uint)(128 + i % 128), i => (i % 4) switch { 0 => 1u, 1 => 222u, 2 => 4444u, _ => uint.MaxValue },
         i => (uint)(i % 100), i => (uint)(1000 + i), i => 100_000u + (uint)i, i => i % 7 == 0 ? 5u : 100_000u + (uint)i, i => (uint)i * 2_654_435_761u);
 
     [Fact]

@@ -166,6 +166,14 @@ public sealed partial class ListFormatter<TWriteBuffer, TReadBuffer, T> : IMessa
 
 #if NET9_0_OR_GREATER
         var span = CollectionsMarshal.AsSpan(value);
+        // List<byte> writes an array of integers even though byte[] writes bin. Only the stock
+        // element formatter can be replaced with the codec for a run of these tokens.
+        if (typeof(T) == typeof(byte) && f is ByteFormatter<TWriteBuffer, TReadBuffer>)
+        {
+            default(ByteElementCodec).WriteRun(ref buffer, MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T, byte>(ref MemoryMarshal.GetReference(span)), span.Length));
+            state.Exit();
+            return;
+        }
         if (StringCollectionLoops<TWriteBuffer, TReadBuffer>.UseWriteLoop && StringCollectionLoops<TWriteBuffer, TReadBuffer>.IsBuiltInString(f))
         {
             StringCollectionLoops<TWriteBuffer, TReadBuffer>.WriteStrings(ref buffer, MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T, string?>(ref MemoryMarshal.GetReference(span)), span.Length)); // see StringCollectionLoops
@@ -244,7 +252,11 @@ public sealed partial class ListFormatter<TWriteBuffer, TReadBuffer, T> : IMessa
                 // it does on the growing path and downlevel
                 span.Slice(previousCount).Clear();
             }
-            if (StringCollectionLoops<TWriteBuffer, TReadBuffer>.IsBuiltInString(f))
+            if (typeof(T) == typeof(byte) && f is ByteFormatter<TWriteBuffer, TReadBuffer>)
+            {
+                default(ByteElementCodec).ReadRun(ref buffer, MemoryMarshal.CreateSpan(ref Unsafe.As<T, byte>(ref MemoryMarshal.GetReference(span)), span.Length));
+            }
+            else if (StringCollectionLoops<TWriteBuffer, TReadBuffer>.IsBuiltInString(f))
             {
                 StringCollectionLoops<TWriteBuffer, TReadBuffer>.ReadStrings(ref buffer, MemoryMarshal.CreateSpan(ref Unsafe.As<T, string?>(ref MemoryMarshal.GetReference(span)), span.Length)); // see StringCollectionLoops
             }

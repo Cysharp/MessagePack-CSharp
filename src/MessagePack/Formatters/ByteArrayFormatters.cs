@@ -39,11 +39,8 @@ public sealed partial class ByteArrayFormatter<TWriteBuffer, TReadBuffer> : IMes
                 value = []; // the singleton empty array, same as v3
                 return;
             }
-            var result = value is not null && value.Length == count ? value : new byte[count]; // populate: a same-length array is refilled
-            for (int i = 0; i < count; i++)
-            {
-                result[i] = buffer.ReadByte();
-            }
+            var result = value is not null && value.Length == count ? value : GC.AllocateUninitializedArray<byte>(count); // populate: a same-length array is refilled
+            default(ByteElementCodec).ReadRun(ref buffer, result.AsSpan());
             value = result;
             return;
         }
@@ -211,12 +208,27 @@ public sealed partial class ByteListFormatter<TWriteBuffer, TReadBuffer> : IMess
         // compatible-path: if the data was written in bin-format, read it as such and convert to List<byte>
         if (buffer.TryPeek(out var code) && code is MessagePackCode.Bin8 or MessagePackCode.Bin16 or MessagePackCode.Bin32)
         {
-            var bytes = buffer.ReadBinary();
 #if NET9_0_OR_GREATER
-            var result = value ?? new List<byte>(bytes.Length);
-            CollectionsMarshal.SetCount(result, bytes.Length);
-            bytes.CopyTo(CollectionsMarshal.AsSpan(result));
+            // The header checks the full payload against BytesRemaining before changing the caller's list.
+            // Copy straight from the segments to its backing store, just as for byte[].
+            var count = buffer.ReadBinHeader();
+            var result = value;
+            if (result is null)
+            {
+                result = new List<byte>(count);
+                CollectionsMarshal.SetCount(result, count);
+            }
+            else
+            {
+                ListPopulate.SetCount(result, count);
+            }
+            if (count != 0)
+            {
+                buffer.CopyTo(CollectionsMarshal.AsSpan(result));
+                buffer.Advance(count);
+            }
 #else
+            var bytes = buffer.ReadBinary();
             List<byte> result;
             if (value != null)
             {

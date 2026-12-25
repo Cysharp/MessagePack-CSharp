@@ -43,6 +43,7 @@ public class WeaveSlackTests
             static t => t % 2 == 0 ? 1000 + t : -1000 - t,  // 16 mid: one 16-token emit
             static t => t < 8 ? 1000 + t : t - 8,           // 8 mid then fixint: an 8-token emit, the scalar tail heals it
             static t => t < 8 ? -1000 - t : 100_000 + t,    // 8 mid then wide
+            static t => t == 15 ? 1 : 100_000 + t,          // first 12 wide, both mixed stores at their furthest reach
         ];
         int region = Int32ElementCodec.SerializeRegionElements;
         foreach (var tail in tails)
