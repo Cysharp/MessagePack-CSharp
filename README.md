@@ -222,6 +222,31 @@ Console.WriteLine(MessagePackSerializer.ConvertToJson(MessagePackSerializer.Seri
 
 Nullable annotations are part of the contract. In a `#nullable enable` context, a member declared non-nullable (`string Name`) rejects nil when it is read and null when it is written. Declare the member `string?` when null is a valid value. The check is controlled by `ValidateNullableAnnotations` on the [resolver](#main-extension-point-messagepackformatterfactory).
 
+### Reserving retired keys, union tags and enum values
+
+When removing a member, reserve its key so that a later edit cannot assign a different meaning to stored data.
+For example, if key 1 used to hold points, give the new win count a fresh key.
+
+```csharp
+[MessagePackObject]
+[ReservedKey(1)] // Points
+public class Player
+{
+    [Key(0)] public int Id { get; set; }
+    [Key(2)] public int Wins { get; set; }
+}
+```
+
+* `[ReservedKey(1)]` reserves an array index on a class or struct and its derived types. For maps, reserve the name: `[ReservedKey("oldName")]`. Names are case-sensitive. Under a `KeyNamingPolicy`, the C# name of the removed member works as well: with `CamelCase`, `[ReservedKey("OldName")]` also reserves `oldName`.
+* `[ReservedUnionTag(1)]` on a [union](#union) root reserves a case tag. A tag and a member key can have the same number.
+* `[ReservedEnumValue(3)]` on an enum reserves a number, including for implicitly numbered members. Add `[ReservedEnumValue("Cancelled")]` to reserve a name as well. Names match both C# names and `[EnumMember(Value = "...")]` names, case-sensitively. For `[Flags]`, only an exact numeric match conflicts.
+
+The C# source generator reports reuse on `[MessagePackObject]` types as MsgPack033. A type that it leaves to the reflection formatter (MsgPack005) is still checked where the generator can read its keys. The analyzer checks annotated enums independently (MsgPack116). The IDE code fixes skip reserved numbers when assigning keys and tags.
+
+Nothing checks a reservation on a type without `[MessagePackObject]`, such as a `[DataContract]` or contractless type. A reservation that cannot take effect is an error too (MsgPack118): `[ReservedKey]` on a struct or sealed class without `[MessagePackObject]`, an index reserved on a map or a name reserved on an array, and `[ReservedUnionTag]` on a type without `[UnionTag]`.
+
+Reservations only affect compile-time checks. They do not extend arrays, reject incoming data or change how [unknown members](#unknown-members) round-trip. Keep an obsolete member until old readers that still need its value have been updated.
+
 ### Private members
 
 By default, private members are not serialized. To serialize non-public members, set `AllowPrivate` on the type and declare the type `partial`:

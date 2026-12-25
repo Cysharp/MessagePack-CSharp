@@ -94,6 +94,23 @@ public class KeyAttribute : Attribute
     }
 }
 
+/// <summary>
+/// Reserves a retired member key on a type and its derived types.
+/// The C# source generator checks the serialized key at compile time. Reservations do not add array slots.
+/// </summary>
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct, AllowMultiple = true, Inherited = true)]
+public sealed class ReservedKeyAttribute : Attribute
+{
+    /// <summary>Reserves the array index <paramref name="index"/>.</summary>
+    public ReservedKeyAttribute(int index) { }
+
+    /// <summary>
+    /// Reserves the map key <paramref name="name"/>. Under a <see cref="KeyNamingPolicy"/>, the key that the policy
+    /// makes of <paramref name="name"/> is reserved as well, so the C# name of the removed member can be given.
+    /// </summary>
+    public ReservedKeyAttribute(string name) { }
+}
+
 /// <summary>Excludes a member from serialization.</summary>
 [AttributeUsage(AttributeTargets.Property | AttributeTargets.Field, AllowMultiple = false, Inherited = true)]
 public class IgnoreMemberAttribute : Attribute
@@ -153,6 +170,34 @@ public sealed class UnionTagAttribute<TCaseType> : UnionTagAttribute
 }
 
 #endif
+
+/// <summary>
+/// Reserves a retired <see cref="UnionTagAttribute"/> tag on this union root.
+/// The C# source generator checks tags separately from member keys at compile time.
+/// </summary>
+[AttributeUsage(AttributeTargets.Interface | AttributeTargets.Class | AttributeTargets.Struct, AllowMultiple = true, Inherited = false)]
+public sealed class ReservedUnionTagAttribute : Attribute
+{
+    /// <summary>Reserves the union tag <paramref name="tag"/>.</summary>
+    public ReservedUnionTagAttribute(int tag) { }
+}
+
+/// <summary>
+/// Reserves a retired enum value or name. The C# analyzer checks declared constants at compile time,
+/// including implicit values and aliases. Flags are compared by exact value.
+/// </summary>
+[AttributeUsage(AttributeTargets.Enum, AllowMultiple = true, Inherited = false)]
+public sealed class ReservedEnumValueAttribute : Attribute
+{
+    /// <summary>Reserves the numeric value <paramref name="value"/>.</summary>
+    public ReservedEnumValueAttribute(long value) { }
+
+    /// <summary>Reserves the unsigned numeric value <paramref name="value"/>.</summary>
+    public ReservedEnumValueAttribute(ulong value) { }
+
+    /// <summary>Reserves <paramref name="name"/> as an enum member name or an explicit <c>EnumMember</c> name.</summary>
+    public ReservedEnumValueAttribute(string name) { }
+}
 
 /// <summary>Selects the constructor that deserialization uses when several are available.</summary>
 [AttributeUsage(AttributeTargets.Constructor, AllowMultiple = false, Inherited = true)]

@@ -16,6 +16,7 @@ namespace MessagePack.SourceGenerator;
 static class ObjectParser
 {
     const string KeyAttributeName = "MessagePack.KeyAttribute";
+    const string ReservedKeyAttributeName = "MessagePack.ReservedKeyAttribute";
     const string IgnoreMemberAttributeName = "MessagePack.IgnoreMemberAttribute";
     const string IgnoreDataMemberAttributeName = "System.Runtime.Serialization.IgnoreDataMemberAttribute";
     const string NonSerializedAttributeName = "System.NonSerializedAttribute";
@@ -57,6 +58,19 @@ static class ObjectParser
                 var skippedType = (INamedTypeSymbol)context.TargetSymbol;
                 return new ParseResult(null, new EquatableArray<DiagnosticInfo>([.. result.Diagnostics, new DiagnosticInfo(Diagnostics.InvalidObjectAttribute, $"'{skippedType.ToDisplayString()}': OmitWritingMembers requires the source-generated formatter, and none is generated for this type (see the MsgPack005 warning); the reflection tier writes every member and refuses the type. Change the type so that it is generated, or remove OmitWritingMembers.", LocationInfo.From(skippedType))]));
             }
+            if (result.Model is null && HasReservedKey((INamedTypeSymbol)context.TargetSymbol)
+                && result.Diagnostics.Any(static d => d.Descriptor == Diagnostics.UnsupportedType)
+                && !result.Diagnostics.Any(static d => d.Descriptor.DefaultSeverity == DiagnosticSeverity.Error))
+            {
+                // skipped with a warning and left to the reflection tier, which never looks at a reservation: the
+                // member keys are checked the way they are under SuppressSourceGeneration, since the gate that
+                // skipped the type may sit in front of them
+                var reuse = Parse(context, suppressed: true).Diagnostics.Where(static d => d.Descriptor == Diagnostics.ReservedKey).ToList();
+                if (reuse.Count > 0)
+                {
+                    return new ParseResult(null, new EquatableArray<DiagnosticInfo>([.. result.Diagnostics, .. reuse]));
+                }
+            }
             return result;
         }
 
@@ -83,13 +97,26 @@ static class ObjectParser
         return new ParseResult(null, new EquatableArray<DiagnosticInfo>([.. kept]));
     }
 
+    static bool HasReservedKey(INamedTypeSymbol type)
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            if (HasAttribute(current, ReservedKeyAttributeName))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // The declaration mistakes ReflectionObjectFormatter refuses with an exception of the same wording (BuildAttributedTable,
-    // SelectConstructor), and the one it lets through silently (a keyed member it cannot write back). MsgPack004 is not
+    // SelectConstructor), and those it lets through silently (an unwritable member or a reserved key). MsgPack004 is not
     // among them: without a usable constructor the reflection tier still serializes and populates an existing instance.
     static bool IsSharedWithReflectionTier(DiagnosticDescriptor descriptor) =>
         descriptor == Diagnostics.MemberNeedsKey
         || descriptor == Diagnostics.MixedKeys
         || descriptor == Diagnostics.DuplicateKey
+        || descriptor == Diagnostics.ReservedKey
         || descriptor == Diagnostics.MemberNotSettable
         || descriptor == Diagnostics.InvalidKey
         || descriptor == Diagnostics.InvalidSerializationConstructor
@@ -253,8 +280,30 @@ static class ObjectParser
         // execution test).
         var candidates = new List<Candidate>();
         var seenOverrideRoots = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        // Reservations follow members down the hierarchy, but never contribute to the array length or key mode.
+        // A reserved name also counts in the form the naming policy gives it ("OldName" reserves "oldName" under
+        // CamelCase, Spelling keeps what was written): the name of the removed member is what gets written into
+        // the attribute as often as its serialized form, and that reservation would otherwise never match anything.
+        Dictionary<object, (INamedTypeSymbol Type, string? Spelling)>? reservedKeys = null;
         for (var current = type; current is not null && current.SpecialType != SpecialType.System_Object && current.SpecialType != SpecialType.System_ValueType; current = current.BaseType)
         {
+            foreach (var attribute in current.GetAttributes())
+            {
+                if (attribute.AttributeClass?.ToDisplayString() == ReservedKeyAttributeName
+                    && attribute.ConstructorArguments.Length == 1
+                    && attribute.ConstructorArguments[0] is { Kind: TypedConstantKind.Primitive, Value: { } reservedKey })
+                {
+                    (reservedKeys ??= new())[reservedKey] = (current, null);
+                    if (reservedKey is string reservedName
+                        && KeyNamingPolicyConverter.ConvertName(namingPolicy, reservedName) is var policyName
+                        && policyName != reservedName
+                        && !reservedKeys.ContainsKey(policyName))
+                    {
+                        reservedKeys.Add(policyName, (current, reservedName));
+                    }
+                }
+            }
+
             foreach (var member in current.GetMembers())
             {
                 if (member is IPropertySymbol { ExplicitInterfaceImplementations.Length: > 0 } explicitImplementation)
@@ -593,6 +642,15 @@ static class ObjectParser
             if (!suppressed && IsObsoleteError(symbol))
             {
                 diagnostics.Add(ObsoleteErrorDiagnostic(typeName, symbol));
+                valid = false;
+                continue;
+            }
+
+            if (reservedKeys is not null && reservedKeys.TryGetValue((object?)intKey ?? stringKey!, out var reserved))
+            {
+                var keyText = intKey?.ToString(CultureInfo.InvariantCulture) ?? SymbolDisplay.FormatLiteral(stringKey!, quote: true);
+                var reservedAs = reserved.Spelling is null ? "" : $", which is what the naming policy makes of {SymbolDisplay.FormatLiteral(reserved.Spelling, quote: true)}";
+                diagnostics.Add(new DiagnosticInfo(Diagnostics.ReservedKey, $"'{typeName}.{symbol.Name}' uses member key {keyText}{reservedAs} reserved on '{reserved.Type.ToDisplayString()}'.", memberLocation));
                 valid = false;
                 continue;
             }
@@ -2062,7 +2120,7 @@ static class ObjectParser
     }
 
     // [EnumMember(Value = "...")] with a non-null value, the rename EnumAsStringFormatter honors
-    static string? EnumMemberValue(IFieldSymbol field)
+    internal static string? EnumMemberValue(IFieldSymbol field)
     {
         foreach (var attribute in field.GetAttributes())
         {
