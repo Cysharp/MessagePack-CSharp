@@ -1,3 +1,8 @@
+#if NET9_0_OR_GREATER
+using System.Numerics;
+using System.Runtime.Intrinsics;
+#endif
+
 namespace MessagePack;
 
 /// <summary>
@@ -1315,6 +1320,113 @@ public static partial class MessagePackPrimitives
                 return DecodeResult.TokenMismatch;
         }
     }
+
+    // Both callers check that four whole tokens fit. Keep the differing bits: Skip also tests
+    // whether a mismatch is confined to the low two bits of a nil/bool code.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int GetFixedCodeDifference(ReadOnlySpan<byte> span, int start, int width, byte code)
+    {
+        System.Diagnostics.Debug.Assert(start >= 0 && width > 0 && span.Length - start >= 4L * width);
+        ref byte p = ref Unsafe.Add(ref MemoryMarshal.GetReference(span), start);
+        return (p ^ code) | (Unsafe.Add(ref p, width) ^ code)
+            | (Unsafe.Add(ref p, 2 * width) ^ code) | (Unsafe.Add(ref p, 3 * width) ^ code);
+    }
+
+    // Both walkers handle fixints and fix containers/strings separately. Index by the raw byte
+    // to keep masking off the dependency chain from the current tag to the next tag's address.
+    // Zero means this table cannot advance the reader (including variable headers and 0xc1).
+    internal static ReadOnlySpan<byte> FixedTokenSizes =>
+    [
+        // Padding keeps the table at 256 entries so every byte is a valid index.
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x00..0x1f
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x20..0x3f
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x40..0x5f
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x60..0x7f
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0x80..0x9f
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0xa0..0xbf
+        // nil, reserved, bool, bin, ext, float32/64, uint8..64
+        1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 5, 9, 2, 3, 5, 9,
+        // int8..64, fixext1..16 (type byte included), str, array, map
+        2, 3, 5, 9, 3, 4, 6, 10, 18, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 0xe0..0xff
+    ];
+
+    // Skip a run of fixints, if present, bounded by the span and the outstanding value count.
+    // True means we found a non-fixint. Leave it unconsumed: the caller might need
+    // to retry a split header. On false, resume the outer loop with the updated i and remaining.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool SkipFixIntsAndTryGetNextCode(ReadOnlySpan<byte> span, ref int i, ref long remaining, out byte code)
+    {
+        code = span[i];
+        if ((sbyte)code < -32) return true;
+#if NET9_0_OR_GREATER
+        // Include the first fixint in the prefix and commit the whole prefix at once.
+        // Both bounds must cover the prefix and vector so we never touch the next message.
+        const int ScalarProbeCount = 5;
+        var probeLength = ScalarProbeCount + Vector256<byte>.Count;
+        if (remaining >= probeLength && span.Length - i >= probeLength)
+        {
+            for (int j = 1; j < ScalarProbeCount; j++)
+            {
+                code = span[i + j];
+                if ((sbyte)code < -32)
+                {
+                    i += j;
+                    remaining -= j;
+                    return true;
+                }
+            }
+            i += ScalarProbeCount;
+            remaining -= ScalarProbeCount;
+
+            if (Vector256.IsHardwareAccelerated)
+            {
+                // As signed bytes only 0x80..0xdf are below -32. Each set bit marks a non-fixint.
+                var bytes = Vector256.LoadUnsafe(ref MemoryMarshal.GetReference(span), (nuint)i);
+                var stop = Vector256.LessThan(bytes.AsSByte(), Vector256.Create((sbyte)-32)).ExtractMostSignificantBits();
+                if (stop != 0)
+                {
+                    var prefix = BitOperations.TrailingZeroCount(stop);
+                    i += prefix;
+                    remaining -= prefix;
+                    code = span[i];
+                    return true;
+                }
+                i += Vector256<byte>.Count;
+                remaining -= Vector256<byte>.Count;
+            }
+
+            var count = (int)Math.Min(remaining, span.Length - i);
+            var run = span.Slice(i, count).IndexOfAnyInRange(MessagePackCode.MinFixMap, MessagePackCode.Map32);
+            if (run >= 0)
+            {
+                i += run;
+                remaining -= run;
+                code = span[i];
+                return true;
+            }
+
+            i += count;
+            remaining -= count;
+        }
+        else
+#endif
+        {
+            i++;
+            remaining--;
+        }
+        code = default;
+        return false;
+    }
+
+#if NET9_0_OR_GREATER
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int CountLeadingNilOrBool(ReadOnlySpan<byte> span)
+    {
+        var stop = span.IndexOfAnyExcept(MessagePackCode.Nil, MessagePackCode.False, MessagePackCode.True);
+        return stop < 0 ? span.Length : stop;
+    }
+#endif
 
     // TryReadToken's single-byte-token table: bit0 = the code is a complete one-byte token,
     // bits1-5 = payloadLength (numeric bodies, capped at fixstr's 31),

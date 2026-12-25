@@ -132,14 +132,91 @@ public class AsyncDeserializeTests
     [Fact]
     public void Scanner_BulkFixintSkip_DoesNotOvershootIntoNextValue()
     {
-        // array16(100) of fixints followed by more fixints: the 32-wide bulk skip runs
-        // 3 chunks (remaining 100 -> 4), the tail must fall back to scalar and stop at
-        // exactly the boundary even though the bytes beyond it would pass the vector test
+        // The search for the first non-fixint must stop at the end of the array even
+        // when the following message also consists entirely of fixints.
         byte[] first = [0xdc, 0x00, 0x64, .. Enumerable.Repeat((byte)1, 100)];
         byte[] second = [.. Enumerable.Repeat((byte)1, 64)];
         var scanner = new MessagePackBoundaryScanner();
         Assert.True(scanner.TryFindEnd(new ReadOnlySequence<byte>([.. first, .. second])));
         Assert.Equal(first.Length, scanner.Consumed);
+    }
+
+    [Fact]
+    public void Scanner_ShortFixintRuns_ResumeInsideBinaryAndRejectReservedCodes()
+    {
+        var fixints = Enumerable.Repeat(new byte[] { 0x7f, 0xe0, 0x00, 0xff }, 10).SelectMany(x => x).ToArray();
+        var tail = new byte[64];
+        for (int count = 1; count <= fixints.Length; count++)
+        {
+            // Both runs have enough bytes and outstanding values to enter the bulk path.
+            var run = fixints[..count];
+            byte[] prefix = [0xdc, 0, (byte)(2 * count + 2 + tail.Length),
+                .. run, 0x81, 0xa0, 0xc0, .. run, MessagePackCode.Bin16, 1, 0];
+            byte[] data = [.. prefix, .. Enumerable.Repeat((byte)0xc1, 256), .. tail, 0x00];
+            var sequence = new ReadOnlySequence<byte>(data);
+            var scanner = new MessagePackBoundaryScanner();
+            Assert.False(scanner.TryFindEnd(sequence.Slice(0, prefix.Length + 64)));
+            Assert.Equal(data.Length - 1, scanner.MinimumMessageSize);
+            Assert.True(scanner.TryFindEnd(sequence));
+            Assert.Equal(data.Length - 1, scanner.Consumed);
+
+            // 0xc1 is opaque in the bin body but invalid in place of the map.
+            data[3 + count] = MessagePackCode.NeverUsed;
+            var invalid = new MessagePackBoundaryScanner();
+            Assert.Throws<MessagePackSerializationException>(() => invalid.TryFindEnd(sequence));
+        }
+    }
+
+    [Fact]
+    public void Scanner_NilAndBoolRuns_StopAtTheBoundaryAndRejectReservedCodes()
+    {
+        byte[] run = [.. Enumerable.Repeat(new byte[] { MessagePackCode.Nil, MessagePackCode.True, MessagePackCode.False }, 24).SelectMany(x => x)];
+        byte[] data = [MessagePackCode.Array16, 0, 72, .. run, .. run];
+        var scanner = new MessagePackBoundaryScanner();
+        Assert.True(scanner.TryFindEnd(new ReadOnlySequence<byte>(data)));
+        Assert.Equal(3 + run.Length, scanner.Consumed);
+
+        // 0xc1 falls between nil and false but must terminate the search even mid-run.
+        data[3 + 37] = MessagePackCode.NeverUsed;
+        Assert.Throws<MessagePackSerializationException>(() =>
+        {
+            var invalid = new MessagePackBoundaryScanner();
+            invalid.TryFindEnd(new ReadOnlySequence<byte>(data));
+        });
+    }
+
+    [Fact]
+    public void Scanner_FixedWidthRuns_ResumeAtEverySplitAndStopBeforeIdenticalTokens()
+    {
+        // Wire widths including the code and (for fixext) the type byte, in code order 0xca..0xd8.
+        int[] widths = [5, 9, 2, 3, 5, 9, 2, 3, 5, 9, 3, 4, 6, 10, 18];
+        for (byte code = MessagePackCode.Float32; code <= MessagePackCode.FixExt16; code++)
+        {
+            int width = widths[code - MessagePackCode.Float32];
+            // 0xc1 in a body is opaque. A nil interrupts the first run, and an identical
+            // run of top-level values immediately follows the last element of the array.
+            byte[] token = [code, .. Enumerable.Repeat((byte)0xc1, width - 1)];
+            byte[] run = [.. Enumerable.Repeat(token, 33).SelectMany(t => t)];
+            byte[] data = [0xdc, 0, 67, .. run, MessagePackCode.Nil, .. run, .. run];
+            int end = data.Length - run.Length;
+            for (int split = 0; split < end; split++)
+            {
+                var head = new Chunked(data.AsMemory(0, split));
+                var tail = head.Append(data.AsMemory(split));
+                var sequence = new ReadOnlySequence<byte>(head, 0, tail, tail.Memory.Length);
+                var scanner = new MessagePackBoundaryScanner();
+                Assert.False(scanner.TryFindEnd(sequence.Slice(0, split)));
+                if (split == end - 1)
+                {
+                    Assert.Equal(end, scanner.MinimumMessageSize);
+                }
+                Assert.True(scanner.TryFindEnd(sequence));
+                Assert.Equal(end, scanner.Consumed);
+                scanner.StartNextValue();
+                Assert.True(scanner.TryFindEnd(sequence));
+                Assert.Equal(end + width, scanner.Consumed);
+            }
+        }
     }
 
     [Fact]

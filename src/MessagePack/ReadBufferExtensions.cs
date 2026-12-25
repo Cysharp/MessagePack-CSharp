@@ -547,100 +547,110 @@ public static class ReadBufferExtensions
 
         #region Skip
 
-        // Iterative count-based walk, where each container adds its children to the outstanding count.
-        // Container, str/bin and ext headers go through the existing stitch-aware readers,
-        // whose allocation-bomb guards already reject a payload-length claim exceeding the remaining data (a bin32 pretending to hold 2GB throws at the header),
-        // so their payload advances are always in bounds; only the fixed-size token advances are validated here.
-
         /// <summary>Skips exactly one value including its entire subtree, without recursion, so nesting depth cannot exhaust the stack.</summary>
         public void Skip()
         {
+            // Count outstanding values. A map adds two children per entry. Walk complete tokens in the current
+            // window and commit the prefix once, including before handing a split token to a stitching reader.
             long remaining = 1;
             do
             {
-                remaining--;
                 var span = buffer.GetUnreadSpan();
                 if (span.IsEmpty)
                 {
                     ThrowTruncatedSkip(ref buffer);
                 }
-                var code = span[0];
-                if (code <= MessagePackCode.MaxFixInt || code >= MessagePackCode.MinNegativeFixInt)
+
+                var i = 0;
+                int lastBatch = 0;
+                do
                 {
-                    buffer.Advance(1); // positive/negative fixint
-                }
-                else if (code < MessagePackCode.MinFixArray)
-                {
-                    remaining += 2L * (code & 0b0000_1111); // fixmap
-                    buffer.Advance(1);
-                }
-                else if (code < MessagePackCode.MinFixStr)
-                {
-                    remaining += code & 0b0000_1111; // fixarray
-                    buffer.Advance(1);
-                }
-                else if (code < MessagePackCode.Nil)
-                {
-                    SkipPayload(ref buffer, 1 + (code & 0b0001_1111)); // fixstr: header + inline length
-                }
-                else
-                {
-                    switch (code)
+                    if (!MessagePackPrimitives.SkipFixIntsAndTryGetNextCode(span, ref i, ref remaining, out var code))
                     {
-                        case MessagePackCode.Nil:
-                        case MessagePackCode.False:
-                        case MessagePackCode.True:
-                            buffer.Advance(1);
-                            break;
-                        case MessagePackCode.UInt8:
-                        case MessagePackCode.Int8:
-                            SkipPayload(ref buffer, 2);
-                            break;
-                        case MessagePackCode.UInt16:
-                        case MessagePackCode.Int16:
-                            SkipPayload(ref buffer, 3);
-                            break;
-                        case MessagePackCode.UInt32:
-                        case MessagePackCode.Int32:
-                        case MessagePackCode.Float32:
-                            SkipPayload(ref buffer, 5);
-                            break;
-                        case MessagePackCode.UInt64:
-                        case MessagePackCode.Int64:
-                        case MessagePackCode.Float64:
-                            SkipPayload(ref buffer, 9);
-                            break;
-                        case MessagePackCode.Str8:
-                        case MessagePackCode.Str16:
-                        case MessagePackCode.Str32:
-                            buffer.Advance(buffer.ReadStringHeader()); // header guard bounds the payload
-                            break;
-                        case MessagePackCode.Bin8:
-                        case MessagePackCode.Bin16:
-                        case MessagePackCode.Bin32:
-                            buffer.Advance(buffer.ReadBinHeader());
-                            break;
-                        case MessagePackCode.Ext8:
-                        case MessagePackCode.Ext16:
-                        case MessagePackCode.Ext32:
-                        case MessagePackCode.FixExt1:
-                        case MessagePackCode.FixExt2:
-                        case MessagePackCode.FixExt4:
-                        case MessagePackCode.FixExt8:
-                        case MessagePackCode.FixExt16:
-                            buffer.Advance(buffer.ReadExtHeader().DataLength);
-                            break;
-                        case MessagePackCode.Array16:
-                        case MessagePackCode.Array32:
-                            remaining += (uint)buffer.ReadArrayHeader();
-                            break;
-                        case MessagePackCode.Map16:
-                        case MessagePackCode.Map32:
-                            remaining += 2L * (uint)buffer.ReadMapHeader();
-                            break;
-                        default: // 0xc1 (never used)
-                            throw Unreadable("skip", span, DecodeResult.TokenMismatch);
+                        continue;
                     }
+                    remaining--;
+                    int size;
+                    if (code < MessagePackCode.Nil)
+                    {
+                        if (code < MessagePackCode.MinFixStr)
+                        {
+                            i++;
+                            var count = code & 0x0f;
+                            remaining += code < MessagePackCode.MinFixArray ? 2 * count : count;
+                            continue;
+                        }
+                        size = 1 + (code & 31);
+                    }
+                    else
+                    {
+                        size = MessagePackPrimitives.FixedTokenSizes[code];
+                        if (size != 0)
+                        {
+                            // Sample once per eight values when widths vary. Probe more often near the
+                            // start of the span and within 64 bytes of a match to catch adjacent runs.
+                            // The current token is already counted. Leave one for the common advance.
+                            if ((remaining & 7) == 7 || i - lastBatch <= 64)
+                            {
+                                int stride = size * 4;
+                                int limit = span.Length - 5 * size;
+                                while (remaining >= 4 && i <= limit)
+                                {
+                                    var difference = MessagePackPrimitives.GetFixedCodeDifference(span, i + size, size, code);
+                                    if (difference != 0)
+                                    {
+#if NET9_0_OR_GREATER
+                                        // For nil and bool, differences in only the low two bits mean
+                                        // all four codes are in 0xc0..0xc3. Search from the first of
+                                        // them so the reserved 0xc1 always stops the run.
+                                        if (difference < 4 && size == 1)
+                                        {
+                                            var count = (int)Math.Min(remaining, span.Length - i - 1);
+                                            var run = MessagePackPrimitives.CountLeadingNilOrBool(span.Slice(i + 1, count));
+                                            i += run;
+                                            remaining -= run;
+                                        }
+#endif
+                                        break;
+                                    }
+                                    i += stride;
+                                    remaining -= 4;
+                                    lastBatch = i;
+                                }
+                            }
+                        }
+                        else if (code is MessagePackCode.Str8 or MessagePackCode.Bin8 && span.Length - i >= 2)
+                        {
+                            size = 2 + span[i + 1];
+                        }
+                        else if (code is MessagePackCode.Str16 or MessagePackCode.Bin16 && span.Length - i >= 3)
+                        {
+                            size = 3 + System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(span.Slice(i + 1));
+                        }
+                    }
+
+                    if (size == 0 || size > span.Length - i)
+                    {
+                        // If only the body crosses the window, advance the prefix and the whole token
+                        // together. Leave truncation to SkipSlow to preserve its exception and position.
+                        if (size > 0 && (long)i + size <= buffer.BytesRemaining && i <= int.MaxValue - size)
+                        {
+                            i += size;
+                            break;
+                        }
+                        if (i != 0)
+                        {
+                            buffer.Advance(i);
+                        }
+                        remaining += SkipSlow(ref buffer, code, size);
+                        i = 0;
+                        break;
+                    }
+                    i += size;
+                } while (remaining > 0 && i < span.Length);
+                if (i != 0)
+                {
+                    buffer.Advance(i);
                 }
             } while (remaining > 0);
         }
@@ -695,19 +705,43 @@ public static class ReadBufferExtensions
         #endregion
     }
 
-    // fixed-size token: the whole token must exist even though we don't decode it
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static void SkipPayload<TReadBuffer>(ref TReadBuffer buffer, int tokenSize)
+    // Use the stitch-aware readers for split or wide headers and for their original truncation checks.
+    // Also handle a known size when advancing the prefix and token together would overflow an int.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static long SkipSlow<TReadBuffer>(ref TReadBuffer buffer, byte code, int size)
         where TReadBuffer : struct, IReadBuffer
 #if NET9_0_OR_GREATER
         , allows ref struct
 #endif
     {
-        if (tokenSize > buffer.BytesRemaining)
+        switch (code)
         {
-            ThrowTruncatedSkip(ref buffer);
+            case >= MessagePackCode.Str8 and <= MessagePackCode.Str32:
+                buffer.Advance(buffer.ReadStringHeader());
+                break;
+            case >= MessagePackCode.Bin8 and <= MessagePackCode.Bin32:
+                buffer.Advance(buffer.ReadBinHeader());
+                break;
+            case >= MessagePackCode.Ext8 and <= MessagePackCode.Ext32:
+            case >= MessagePackCode.FixExt1 and <= MessagePackCode.FixExt16:
+                buffer.Advance(buffer.ReadExtHeader().DataLength);
+                break;
+            case MessagePackCode.Array16 or MessagePackCode.Array32:
+                return (uint)buffer.ReadArrayHeader();
+            case MessagePackCode.Map16 or MessagePackCode.Map32:
+                return 2L * (uint)buffer.ReadMapHeader();
+            case >= MessagePackCode.MinFixStr and <= MessagePackCode.MaxFixStr:
+            case >= MessagePackCode.Float32 and <= MessagePackCode.Int64:
+                if (size > buffer.BytesRemaining)
+                {
+                    ThrowTruncatedSkip(ref buffer);
+                }
+                buffer.Advance(size);
+                break;
+            default: // 0xc1
+                throw Unreadable("skip", buffer.GetUnreadSpan(), DecodeResult.TokenMismatch);
         }
-        buffer.Advance(tokenSize);
+        return 0;
     }
 
     static Exception ThrowTruncatedSkip<TReadBuffer>(ref TReadBuffer buffer)
