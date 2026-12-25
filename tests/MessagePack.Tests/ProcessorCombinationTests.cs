@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.IO.Compression;
 using System.IO.Pipelines;
 using NativeCompressions;
 using Xunit;
@@ -98,8 +99,8 @@ public class ProcessorCombinationTests
     {
         var values = Enumerable.Range(0, 5000).Select(static i => $"item-{i}").ToArray();
 
-        await Check(Lz4Frame, static s => new LZ4Stream(s, new LZ4Decoder(), true), static s => new LZ4Stream(s, new LZ4Encoder(), true));
-        await Check(ZstdFrame, static s => new ZstandardStream(s, new ZstandardDecoder(), true), static s => new ZstandardStream(s, new ZstandardEncoder(), true));
+        await Check(Lz4Frame, static s => new LZ4Stream(s, CompressionMode.Decompress, leaveOpen: true), static s => new LZ4Stream(s, CompressionMode.Compress, leaveOpen: true));
+        await Check(ZstdFrame, static s => new ZstandardStream(s, CompressionMode.Decompress, leaveOpen: true), static s => new ZstandardStream(s, CompressionMode.Compress, leaveOpen: true));
 
         async Task Check(V4Options framed, Func<Stream, Stream> decompress, Func<Stream, Stream> compress)
         {
