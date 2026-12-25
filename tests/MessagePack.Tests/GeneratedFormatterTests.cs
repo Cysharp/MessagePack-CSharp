@@ -451,6 +451,83 @@ public class GeneratedFormatterTests
         }
     }
 
+    [Fact]
+    public void OrderedMap_ResumesAtFirstMismatchWithoutReplayingSetters()
+    {
+        // The first key matches. Follow it by the other two in order, reversed, an unknown subtree,
+        // or a valid but non-minimal encoding of "b".
+        Check([0x83, 0xa1, 97, 7, 0xa1, 98, 8, 0xa1, 99, 9], 8, 9);
+        Check([0x83, 0xa1, 97, 7, 0xa1, 99, 9, 0xa1, 98, 8], 8, 9);
+        Check([0x83, 0xa1, 97, 7, 0xa1, 120, 0x91, 0x90, 0xa1, 99, 9], 42, 9);
+        Check([0x83, 0xa1, 97, 7, 0xd9, 1, 98, 8, 0xa1, 99, 9], 8, 9);
+
+        static void Check(byte[] data, int b, int c)
+        {
+            for (int size = 1; size <= data.Length; size++)
+            {
+                var original = new GenOrderedMap { B = 42 };
+                var target = original;
+                V4.Deserialize(SkipTestsChunk(data, size), ref target, MessagePackSerializerOptions.DefaultAot);
+                Assert.Same(original, target);
+                Assert.Equal(1, target.Writes);
+                Assert.Equal((7, b, c), (target.A, target.B, target.C));
+            }
+        }
+    }
+
+    [Fact]
+    public void OrderedMap_DuplicateInTailIsStillRejected()
+    {
+        byte[] duplicate = [0x83, 0xa1, 97, 7, 0xa1, 98, 8, 0xa1, 97, 9];
+        var target = new GenOrderedMap();
+        Assert.Throws<MessagePackSerializationException>(() => V4.Deserialize(duplicate, ref target, MessagePackSerializerOptions.DefaultAot));
+        Assert.Equal(1, target.Writes);
+        Assert.Equal(7, target.A);
+        Assert.Equal(8, target.B);
+        for (int size = 1; size <= duplicate.Length; size++)
+        {
+            Assert.Throws<MessagePackSerializationException>(() => V4.Deserialize<GenOrderedMap>(SkipTestsChunk(duplicate, size)));
+        }
+    }
+
+    [Fact]
+    public void FloatPrefix_BitExactWithTailAndSegmentBoundaries()
+    {
+        var data = new GenCoordinates
+        {
+            X = BitConverter.Int32BitsToSingle(0x7fc12345),
+            Y = BitConverter.Int64BitsToDouble(unchecked((long)0xfff8123456789abc)),
+            Z = -0f,
+            Id = 42,
+        };
+        var bytes = Oracle.Serialize(data);
+        Assert.Equal(bytes, V4.Serialize(data));
+        Assert.Equal(bytes, V4.Serialize(V4.Deserialize<GenCoordinates>(bytes, MessagePackSerializerOptions.DefaultAot)));
+        for (int size = 1; size <= bytes.Length; size++)
+        {
+            Assert.Equal(bytes, V4.Serialize(V4.Deserialize<GenCoordinates>(SkipTestsChunk(bytes, size))));
+        }
+        for (int cut = 0; cut < bytes.Length; cut++)
+        {
+            Assert.Throws<MessagePackSerializationException>(() => V4.Deserialize<GenCoordinates>(bytes.AsSpan(0, cut)));
+        }
+    }
+
+    [Fact]
+    public void FloatPrefix_OldAndForeignWritersUseOrdinaryNumericConversions()
+    {
+        var prior = new GenCoordinates { X = 1, Y = 2, Z = 3, Id = 4 };
+        V4.Deserialize([0x91, 0x07], ref prior);
+        Assert.Equal((7f, 2d, 3f, 4), (prior.X, prior.Y, prior.Z, prior.Id));
+        // Long enough for the prefix, but the first two tokens use each other's width.
+        var other = V4.Serialize(new object[] { 1.5d, 2.25f, -3f, 4, new[] { 1, 2 } });
+        var result = V4.Deserialize<GenCoordinates>(other);
+        Assert.Equal((1.5f, 2.25d, -3f, 4), (result.X, result.Y, result.Z, result.Id));
+        var point = new GenPoint(12f, -3.25, 4f);
+        Assert.Equal(point, V4.Deserialize<GenPoint>(V4.Serialize(point), MessagePackSerializerOptions.DefaultAot));
+        Assert.Equal(new GenPoint(1f, 2d, 9f), V4.Deserialize<GenPoint>([0x92, 1, 2]));
+    }
+
     sealed class Chunked : System.Buffers.ReadOnlySequenceSegment<byte>
     {
         public Chunked(ReadOnlyMemory<byte> memory) => Memory = memory;
@@ -485,6 +562,29 @@ public class GeneratedFormatterTests
         Assert.Equal("x", result.Name);
     }
 }
+
+[MessagePackObject]
+public sealed partial class GenOrderedMap
+{
+    int a;
+    [IgnoreMember] public int Writes { get; private set; }
+    [Key("a")] public int A { get => a; set { Writes++; a = value; } }
+    [Key("b")] public int B { get; set; }
+    [Key("c")] public int C { get; set; }
+}
+
+[V3::MessagePack.MessagePackObject]
+public class GenCoordinates
+{
+    // Declaration order differs from wire order.
+    [V3::MessagePack.Key(2)] public float Z;
+    [V3::MessagePack.Key(0)] public float X;
+    [V3::MessagePack.Key(1)] public double Y;
+    [V3::MessagePack.Key(3)] public int Id;
+}
+
+[MessagePackObject]
+public readonly partial record struct GenPoint([property: Key(0)] float X, [property: Key(1)] double Y, [property: Key(2)] float Z = 9f);
 
 [V3::MessagePack.MessagePackObject]
 public class GenIntKeyPoco

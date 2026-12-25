@@ -20,8 +20,8 @@ namespace MessagePack.SourceGenerator;
 ///                 no defusion penalty on BenchPerson).
 ///   Deserialize - per-value loop+switch (int keys) or utf8 in-place key match (string
 ///                 keys); unknown keys/extra array slots are skipped for version
-///                 tolerance. Measured equal to straight-line reads (the decode chain
-///                 dominates), and it handles count mismatches naturally.
+///                 tolerance. Fixed-width runs and short, in-order maps use straight-line
+///                 reads, resuming the general loop on mismatches.
 ///                 Types with a matched constructor or init-only members read into locals
 ///                 and construct at the end (`new T(args) { inits }`), whatever the caller
 ///                 supplied; the parameterless-settable shape refills the instance it gets or
@@ -333,6 +333,17 @@ static class ObjectEmitter
             EmitSerialize(writer, model, valueType);
             writer.Line();
             EmitDeserialize(writer, model, valueType);
+            if (CanReadOrdered(model))
+            {
+                writer.Line();
+                writer.Line(N.NoInlining);
+                writer.Line($"void DeserializePopulate(ref TReadBuffer buffer, ref {N.DeserializeState} state, {model.FullTypeName} result, int count, int i)");
+                using (writer.OpenScope())
+                {
+                    EmitWideFrameProbe(writer, model);
+                    EmitMapLoop(writer, model, EmitPopulateRead, true);
+                }
+            }
             if (AnyRequired(model))
             {
                 writer.Line();
@@ -1306,6 +1317,130 @@ static class ObjectEmitter
         _ => throw new InvalidOperationException(),
     };
 
+    // Only the populate shape can resume in a second method with just the object and an index.
+    // Bound the extra code to short keys and at most 32 members: at 48 the unrolled reader
+    // already lost to the general loop (MapKeySetBenchmark). Exclude surrogate code units so
+    // distinct ill-formed names cannot collapse to one UTF-8 spelling and evade duplicate checks.
+    static bool CanReadOrdered(ObjectModel model) =>
+        model.IsStringKey && !model.UseConstruction && !model.IsValueType && model.UnknownMembersName is null
+        && model.Members.Length is >= 2 and <= 32
+        && model.Members.AsArray().All(static m => Encoding.UTF8.GetByteCount(m.StringKey) <= 31 && !m.StringKey.Any(char.IsSurrogate));
+
+    // Compare header and name as one constant, before advancing. A split key, a non-minimal
+    // header or any change of order takes the ordinary loop at that key, without replaying a
+    // single setter. Keeping the loop out of line also preserves the JIT's inlining budget.
+    static void EmitReadOrdered(CodeWriter writer, ObjectModel model)
+    {
+        writer.Line("int i = 0;");
+        using (writer.Block($"if (count == {model.Members.Length})"))
+        {
+            writer.Line("global::System.ReadOnlySpan<byte> key;");
+            for (int index = 0; index < model.Members.Length; index++)
+            {
+                var member = model.Members[index];
+                var bytes = EncodeStringKeyBlob(member.StringKey);
+                writer.Line("key = buffer.GetUnreadSpan();");
+                writer.Line($"if (key.Length < {bytes.Length} || !({KeyCondition(bytes, PlanKeyReads(bytes.Length), 0)})) goto unordered;");
+                writer.Line($"buffer.Advance({bytes.Length});");
+                EmitPopulateRead(writer, member);
+                writer.Line($"i = {index + 1};");
+            }
+        }
+        writer.Line("unordered:");
+        writer.Line("if (i < count) DeserializePopulate(ref buffer, ref state, result, count, i);");
+    }
+
+    // Integer keys determine wire order, even when inherited properties and fields were discovered
+    // out of order. Split at holes, variable-width members and setters that can call user code.
+    static Dictionary<int, ArraySegment<MemberModel>>? FixedWidthRuns(ObjectModel model)
+    {
+        var all = model.Members.AsArray();
+        if (all.Length < 2 || !all.Any(static m => m.BatchReadWidth != 0)) return null;
+        var members = all.Where(static m => m.BatchReadWidth != 0 && !IsSkippedOnConstruction(m))
+            .OrderBy(static m => m.IntKey).ToArray();
+
+        Dictionary<int, ArraySegment<MemberModel>>? runs = null;
+        const int maxRun = 16; // one 4x4 matrix per checked span, regardless of the starting key
+        for (int start = 0; start < members.Length;)
+        {
+            var key = members[start].IntKey;
+            int length = 1;
+            while (length < maxRun && start + length < members.Length && members[start + length].IntKey == key + length)
+            {
+                length++;
+            }
+            if (length >= 2)
+            {
+                (runs ??= new()).Add(key, new ArraySegment<MemberModel>(members, start, length));
+            }
+            start += length;
+        }
+        return runs;
+    }
+
+    // Validate every tag before assigning or consuming anything. A short array, split span or
+    // alternative numeric encoding falls through to the ordinary member read at this same key.
+    static void EmitFixedWidthRun(CodeWriter writer, ObjectModel model, int key, ArraySegment<MemberModel> members)
+    {
+        var checks = new List<string>(members.Count);
+        var size = 0;
+        foreach (var member in members)
+        {
+            checks.Add(member.Direct switch
+            {
+                DirectKind.Boolean => $"((d[{size}] & 0xfe) ^ 0xc2)", // exactly false (c2) or true (c3)
+                DirectKind.Single => $"(d[{size}] ^ 0xca)",
+                DirectKind.Double => $"(d[{size}] ^ 0xcb)",
+                _ => throw new InvalidOperationException(),
+            });
+            size += member.BatchReadWidth;
+        }
+
+        int end = key + members.Count;
+        using (writer.Block($"if (count >= {end})"))
+        {
+            writer.Line("var d = buffer.GetUnreadSpan();");
+            using (writer.Block($"if (d.Length >= {size} && ({string.Join(" | ", checks)}) == 0)"))
+            {
+                var offset = 0;
+                foreach (var member in members)
+                {
+                    var target = model.UseConstruction ? $"v_{member.Id}" : MemberAccess(member, "result");
+                    if (member.Direct == DirectKind.Boolean)
+                    {
+                        writer.Line($"{target} = d[{offset}] == 0xc3;");
+                    }
+                    else
+                    {
+                        var single = member.Direct == DirectKind.Single;
+                        var bits = single ? "int" : "long";
+                        using (writer.OpenScope())
+                        {
+                            writer.Line($"var v = {N.BinaryPrimitives}.ReadInt{(single ? 32 : 64)}BigEndian(d.Slice({offset + 1}));");
+                            writer.Line($"{target} = {N.Unsafe}.As<{bits}, {(single ? "float" : "double")}>(ref v);");
+                        }
+                    }
+                    if (model.UseConstruction && TracksPresence(member))
+                    {
+                        writer.Line($"has_{member.Id} = true;");
+                    }
+                    offset += member.BatchReadWidth;
+                }
+                writer.Line($"buffer.Advance({size});");
+                // A prefix precedes the loop. Later runs exit a switch case and the loop increments i.
+                if (key == 0)
+                {
+                    writer.Line($"i = {end};");
+                }
+                else
+                {
+                    writer.Line($"i = {end - 1};");
+                    writer.Line("break;");
+                }
+            }
+        }
+    }
+
     static void EmitReadLoop(CodeWriter writer, ObjectModel model, Action<CodeWriter, MemberModel> emitMemberRead)
     {
         if (model.UnknownMembersName is not null)
@@ -1315,13 +1450,25 @@ static class ObjectEmitter
         if (!model.IsStringKey)
         {
             writer.Line("var count = buffer.ReadArrayHeader(ref state);");
-            using (writer.Block("for (int i = 0; i < count; i++)"))
+            var runs = FixedWidthRuns(model);
+            var loop = "for (int i = 0; i < count; i++)";
+            if (runs is not null && runs.TryGetValue(0, out var prefix))
+            {
+                writer.Line("int i = 0;");
+                EmitFixedWidthRun(writer, model, 0, prefix);
+                loop = "for (; i < count; i++)";
+            }
+            using (writer.Block(loop))
             using (writer.Block("switch (i)"))
             {
                 foreach (var member in model.Members)
                 {
                     writer.Line($"case {member.IntKey}:");
                     writer.Indent();
+                    if (member.IntKey != 0 && runs is not null && runs.TryGetValue(member.IntKey, out var run))
+                    {
+                        EmitFixedWidthRun(writer, model, member.IntKey, run);
+                    }
                     emitMemberRead(writer, member);
                     writer.Line("break;");
                     writer.Unindent();
@@ -1364,6 +1511,16 @@ static class ObjectEmitter
         }
 
         writer.Line("var count = buffer.ReadMapHeader(ref state);");
+        if (CanReadOrdered(model))
+        {
+            EmitReadOrdered(writer, model);
+            return;
+        }
+        EmitMapLoop(writer, model, emitMemberRead, false);
+    }
+
+    static void EmitMapLoop(CodeWriter writer, ObjectModel model, Action<CodeWriter, MemberModel> emitMemberRead, bool resume)
+    {
         // duplicate map keys are data errors (same policy as the dictionary formatters);
         // the member index is a compile-time constant, so the common
         // <=64-member case is a constant bitmask test and or. The wide tier (>64)
@@ -1387,6 +1544,11 @@ static class ObjectEmitter
         {
             writer.Line($"global::System.Span<bool> seenMembers = new bool[{model.Members.Length}];");
         }
+        else if (resume)
+        {
+            // The prefix was checked in index order. A repeated prefix key in the tail is still a duplicate.
+            writer.Line("ulong seenMembers = (1UL << i) - 1;");
+        }
         else
         {
             writer.Line("ulong seenMembers = 0;");
@@ -1394,7 +1556,7 @@ static class ObjectEmitter
         // the emitted key loop compares utf8 in place before Advance (the span may alias a pooled stitch buffer),
         // and TryGetSpan false = truncated key payload: the domain exception is thrown from the generated code
         // (through the shared SourceGeneratorHelper thrower), the foundation never throws for truncation
-        using (writer.Block("for (int i = 0; i < count; i++)"))
+        using (writer.Block(resume ? "for (; i < count; i++)" : "for (int i = 0; i < count; i++)"))
         {
             writer.Line("var byteCount = buffer.ReadStringHeader();");
             writer.Line($"if (!buffer.TryGetSpan(byteCount, out var key)) {N.Helper}.ThrowUnexpectedEndOfMapKey();");
