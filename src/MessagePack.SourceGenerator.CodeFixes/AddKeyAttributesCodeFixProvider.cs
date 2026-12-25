@@ -30,15 +30,17 @@ public sealed class AddKeyAttributesCodeFixProvider : CodeFixProvider
             return;
         }
 
-        var editor = await DocumentEditor.CreateAsync(context.Document, context.CancellationToken).ConfigureAwait(false);
-        if (!AnnotationSyntax.TryAddKeyAttributes(editor, declaration))
+        // the edit is computed when the fix is applied; it is tried here only for a type whose reservations can refuse it
+        var semanticModel = await context.Document.GetSemanticModelAsync(context.CancellationToken).ConfigureAwait(false);
+        if (AnnotationSyntax.MayRefuseKeys(semanticModel?.GetDeclaredSymbol(declaration, context.CancellationToken) as INamedTypeSymbol)
+            && await AnnotationSyntax.AddKeyAttributesAsync(context.Document, declaration, withMessagePackObject: false, context.CancellationToken).ConfigureAwait(false) is null)
         {
             return;
         }
         context.RegisterCodeFix(
             CodeAction.Create(
                 $"Add [Key] attributes to '{declaration.Identifier.ValueText}'",
-                _ => Task.FromResult(editor.GetChangedDocument()),
+                async cancellationToken => await AnnotationSyntax.AddKeyAttributesAsync(context.Document, declaration, withMessagePackObject: false, cancellationToken).ConfigureAwait(false) ?? context.Document,
                 equivalenceKey: $"AddKeys:{declaration.Identifier.ValueText}"),
             context.Diagnostics);
     }

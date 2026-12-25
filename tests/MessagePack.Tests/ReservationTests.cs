@@ -6,13 +6,18 @@ namespace MessagePack.Tests;
 
 public class ReservationTests
 {
-    static void AssertReuse(string source, string key)
+    static GeneratorDriverRunResult RunGenerator(string source)
     {
         var compilation = AnalyzerTestHost.CreateCompilation("using MessagePack;\n" + source);
         Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
         var parseOptions = (CSharpParseOptions)compilation.SyntaxTrees[0].Options;
         var driver = CSharpGeneratorDriver.Create([new MessagePackGenerator().AsSourceGenerator()], parseOptions: parseOptions);
-        var result = driver.RunGenerators(compilation).GetRunResult();
+        return driver.RunGenerators(compilation).GetRunResult();
+    }
+
+    static void AssertReuse(string source, string key)
+    {
+        var result = RunGenerator(source);
         var diagnostic = Assert.Single(result.Diagnostics);
         Assert.Equal("MsgPack033", diagnostic.Id);
         Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity);
@@ -59,6 +64,49 @@ public class ReservationTests
             [{{options}}, ReservedKey("oldName")]
             public class Reused { {{member}} }
             """, "oldName");
+    }
+
+    // the removed member's C# name is what gets written into the attribute as often as its serialized form
+    [Theory]
+    [InlineData("KeyNamingPolicy.CamelCase", "public int OldName { get; set; }", "\"oldName\"")]
+    [InlineData("KeyNamingPolicy.SnakeCaseLower", "public int OldName { get; set; }", "\"old_name\"")]
+    [InlineData("KeyNamingPolicy.CamelCase", "[Key(\"oldName\")] public int Renamed { get; set; }", "\"oldName\"")]
+    public void ReservedName_AlsoCountsInTheNamingPolicysForm(string policy, string member, string key)
+    {
+        var diagnostic = Assert.Single(RunGenerator($$"""
+            [MessagePackObject({{policy}}), ReservedKey("OldName")]
+            public class Reused { {{member}} }
+            """).Diagnostics);
+        Assert.Equal("MsgPack033", diagnostic.Id);
+        Assert.Contains($"uses member key {key}, which is what the naming policy makes of \"OldName\" reserved on 'Reused'", diagnostic.GetMessage());
+    }
+
+    [Theory]
+    [InlineData("MessagePackObject(true)", "public int oldName { get; set; }")] // no policy: the name is taken as written
+    [InlineData("MessagePackObject(KeyNamingPolicy.CamelCase)", "[Key(\"OLDNAME\")] public int Renamed { get; set; }")]
+    public void ReservedName_IsOtherwiseCaseSensitive(string options, string member)
+    {
+        var result = RunGenerator($$"""
+            [{{options}}, ReservedKey("OldName")]
+            public class Fine { {{member}} }
+            """);
+        Assert.Empty(result.Diagnostics);
+        Assert.Contains(result.GeneratedTrees, static t => t.FilePath.Contains("FineFormatter"));
+    }
+
+    // MsgPack005 leaves the type to the reflection tier, which never looks at a reservation
+    [Fact]
+    public void TypeSkippedWithAWarning_IsStillChecked()
+    {
+        var result = RunGenerator("""
+            public class Outer<T>
+            {
+                [MessagePackObject, ReservedKey(1)]
+                public class Reused { [Key(1)] public int NewCounter { get; set; } }
+            }
+            """);
+        Assert.Equal(["MsgPack005", "MsgPack033"], result.Diagnostics.Select(static d => d.Id).OrderBy(static id => id));
+        Assert.Contains("'Outer<T>.Reused.NewCounter' uses member key 1", result.Diagnostics.Single(static d => d.Id == "MsgPack033").GetMessage());
     }
 
     [Theory]
@@ -115,7 +163,7 @@ public class ReservationTests
 }
 
 [MessagePackObject(KeyNamingPolicy.CamelCase)]
-[ReservedKey("oldName"), ReservedKey("retired"), ReservedKey("Current")]
+[ReservedKey("oldName"), ReservedKey("retired")]
 public class ReservedMap
 {
     [Key("current")] public int OldName { get; set; }

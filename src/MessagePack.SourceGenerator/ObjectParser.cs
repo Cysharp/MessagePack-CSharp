@@ -58,6 +58,19 @@ static class ObjectParser
                 var skippedType = (INamedTypeSymbol)context.TargetSymbol;
                 return new ParseResult(null, new EquatableArray<DiagnosticInfo>([.. result.Diagnostics, new DiagnosticInfo(Diagnostics.InvalidObjectAttribute, $"'{skippedType.ToDisplayString()}': OmitWritingMembers requires the source-generated formatter, and none is generated for this type (see the MsgPack005 warning); the reflection tier writes every member and refuses the type. Change the type so that it is generated, or remove OmitWritingMembers.", LocationInfo.From(skippedType))]));
             }
+            if (result.Model is null && HasReservedKey((INamedTypeSymbol)context.TargetSymbol)
+                && result.Diagnostics.Any(static d => d.Descriptor == Diagnostics.UnsupportedType)
+                && !result.Diagnostics.Any(static d => d.Descriptor.DefaultSeverity == DiagnosticSeverity.Error))
+            {
+                // skipped with a warning and left to the reflection tier, which never looks at a reservation: the
+                // member keys are checked the way they are under SuppressSourceGeneration, since the gate that
+                // skipped the type may sit in front of them
+                var reuse = Parse(context, suppressed: true).Diagnostics.Where(static d => d.Descriptor == Diagnostics.ReservedKey).ToList();
+                if (reuse.Count > 0)
+                {
+                    return new ParseResult(null, new EquatableArray<DiagnosticInfo>([.. result.Diagnostics, .. reuse]));
+                }
+            }
             return result;
         }
 
@@ -82,6 +95,18 @@ static class ObjectParser
             kept.Add(new DiagnosticInfo(Diagnostics.InvalidObjectAttribute, $"'{suppressedType.ToDisplayString()}': OmitWritingMembers requires the source-generated formatter and cannot combine with SuppressSourceGeneration; the reflection tier writes every member and refuses the type.", LocationInfo.From(suppressedType)));
         }
         return new ParseResult(null, new EquatableArray<DiagnosticInfo>([.. kept]));
+    }
+
+    static bool HasReservedKey(INamedTypeSymbol type)
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            if (HasAttribute(current, ReservedKeyAttributeName))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     // The declaration mistakes ReflectionObjectFormatter refuses with an exception of the same wording (BuildAttributedTable,
@@ -256,7 +281,10 @@ static class ObjectParser
         var candidates = new List<Candidate>();
         var seenOverrideRoots = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         // Reservations follow members down the hierarchy, but never contribute to the array length or key mode.
-        Dictionary<object, INamedTypeSymbol>? reservedKeys = null;
+        // A reserved name also counts in the form the naming policy gives it ("OldName" reserves "oldName" under
+        // CamelCase, Spelling keeps what was written): the name of the removed member is what gets written into
+        // the attribute as often as its serialized form, and that reservation would otherwise never match anything.
+        Dictionary<object, (INamedTypeSymbol Type, string? Spelling)>? reservedKeys = null;
         for (var current = type; current is not null && current.SpecialType != SpecialType.System_Object && current.SpecialType != SpecialType.System_ValueType; current = current.BaseType)
         {
             foreach (var attribute in current.GetAttributes())
@@ -265,7 +293,14 @@ static class ObjectParser
                     && attribute.ConstructorArguments.Length == 1
                     && attribute.ConstructorArguments[0] is { Kind: TypedConstantKind.Primitive, Value: { } reservedKey })
                 {
-                    (reservedKeys ??= new())[reservedKey] = current;
+                    (reservedKeys ??= new())[reservedKey] = (current, null);
+                    if (reservedKey is string reservedName
+                        && KeyNamingPolicyConverter.ConvertName(namingPolicy, reservedName) is var policyName
+                        && policyName != reservedName
+                        && !reservedKeys.ContainsKey(policyName))
+                    {
+                        reservedKeys.Add(policyName, (current, reservedName));
+                    }
                 }
             }
 
@@ -611,10 +646,11 @@ static class ObjectParser
                 continue;
             }
 
-            if (reservedKeys is not null && reservedKeys.TryGetValue((object?)intKey ?? stringKey!, out var reservedOn))
+            if (reservedKeys is not null && reservedKeys.TryGetValue((object?)intKey ?? stringKey!, out var reserved))
             {
                 var keyText = intKey?.ToString(CultureInfo.InvariantCulture) ?? SymbolDisplay.FormatLiteral(stringKey!, quote: true);
-                diagnostics.Add(new DiagnosticInfo(Diagnostics.ReservedKey, $"'{typeName}.{symbol.Name}' uses member key {keyText} reserved on '{reservedOn.ToDisplayString()}'.", memberLocation));
+                var reservedAs = reserved.Spelling is null ? "" : $", which is what the naming policy makes of {SymbolDisplay.FormatLiteral(reserved.Spelling, quote: true)}";
+                diagnostics.Add(new DiagnosticInfo(Diagnostics.ReservedKey, $"'{typeName}.{symbol.Name}' uses member key {keyText}{reservedAs} reserved on '{reserved.Type.ToDisplayString()}'.", memberLocation));
                 valid = false;
                 continue;
             }

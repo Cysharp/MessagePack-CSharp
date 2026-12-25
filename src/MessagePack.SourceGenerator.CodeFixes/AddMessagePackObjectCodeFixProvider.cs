@@ -56,16 +56,16 @@ public sealed class AddMessagePackObjectCodeFixProvider : CodeFixProvider
             {
                 continue;
             }
-            var editor = await DocumentEditor.CreateAsync(offenderDocument, context.CancellationToken).ConfigureAwait(false);
-            AnnotationSyntax.AddMessagePackObject(editor, offenderDeclaration);
-            if (!AnnotationSyntax.TryAddKeyAttributes(editor, offenderDeclaration))
+            // as AddKeyAttributesCodeFixProvider: tried here only when a reservation can refuse the edit
+            if (AnnotationSyntax.MayRefuseKeys(offender)
+                && await AnnotationSyntax.AddKeyAttributesAsync(offenderDocument, offenderDeclaration, withMessagePackObject: true, context.CancellationToken).ConfigureAwait(false) is null)
             {
                 continue;
             }
             context.RegisterCodeFix(
                 CodeAction.Create(
                     $"Annotate '{offender.Name}' with [MessagePackObject] and [Key]",
-                    _ => Task.FromResult(editor.GetChangedDocument().Project.Solution),
+                    async cancellationToken => (await AnnotationSyntax.AddKeyAttributesAsync(offenderDocument, offenderDeclaration, withMessagePackObject: true, cancellationToken).ConfigureAwait(false) ?? offenderDocument).Project.Solution,
                     equivalenceKey: $"AnnotateOffender:{declarationId}"),
                 diagnostic);
         }

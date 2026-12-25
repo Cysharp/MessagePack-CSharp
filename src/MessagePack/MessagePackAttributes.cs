@@ -104,7 +104,10 @@ public sealed class ReservedKeyAttribute : Attribute
     /// <summary>Reserves the array index <paramref name="index"/>.</summary>
     public ReservedKeyAttribute(int index) { }
 
-    /// <summary>Reserves the exact map key <paramref name="name"/> after any naming policy has been applied.</summary>
+    /// <summary>
+    /// Reserves the map key <paramref name="name"/>. Under a <see cref="KeyNamingPolicy"/>, the key that the policy
+    /// makes of <paramref name="name"/> is reserved as well, so the C# name of the removed member can be given.
+    /// </summary>
     public ReservedKeyAttribute(string name) { }
 }
 

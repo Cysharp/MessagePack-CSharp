@@ -46,11 +46,27 @@ static class AnnotationSyntax
         editor.AddAttribute(declaration, Attribute(editor.Generator, "MessagePackObject").WithAdditionalAnnotations(Simplifier.Annotation));
     }
 
+    // The whole edit of the [Key] fixes, or null where TryAddKeyAttributes refuses it.
+    public static async Task<Document?> AddKeyAttributesAsync(Document document, TypeDeclarationSyntax declaration, bool withMessagePackObject, CancellationToken cancellationToken)
+    {
+        var editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
+        if (withMessagePackObject)
+        {
+            AddMessagePackObject(editor, declaration);
+        }
+        return TryAddKeyAttributes(editor, declaration) ? editor.GetChangedDocument() : null;
+    }
+
+    // Whether TryAddKeyAttributes can refuse the type for a reserved name. A fix is registered each time the editor
+    // asks what is available, so the edit is only tried at that point for such a type, and computed on application
+    // for every other. (Running out of int keys refuses too, and is left to the application: it takes 65536 of them.)
+    public static bool MayRefuseKeys(INamedTypeSymbol? type) => ReadKeys(type) is { StringKeys: true, ReservedNames.Count: > 0 };
+
     // annotates every unannotated serialized member of this declaration with [Key(n)],
     // numbering properties first then fields (the generator's wire order)
     // and continuing after the highest active key anywhere in the type's hierarchy, skipping reservations.
     // Discard the whole edit if a name is reserved: only the author can pick a new wire name.
-    public static bool TryAddKeyAttributes(DocumentEditor editor, TypeDeclarationSyntax declaration)
+    static bool TryAddKeyAttributes(DocumentEditor editor, TypeDeclarationSyntax declaration)
     {
         var semanticModel = editor.SemanticModel;
         var type = semanticModel.GetDeclaredSymbol(declaration);

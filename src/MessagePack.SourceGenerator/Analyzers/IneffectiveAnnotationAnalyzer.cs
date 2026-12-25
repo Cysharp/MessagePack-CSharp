@@ -179,7 +179,7 @@ public sealed class IneffectiveAnnotationAnalyzer : DiagnosticAnalyzer
     }
 
     // the bool overload with true, or the KeyNamingPolicy overload (an int-typed argument), which implies it
-    static bool IsWrittenAsAMap(AttributeData objectAttribute) =>
+    internal static bool IsWrittenAsAMap(AttributeData objectAttribute) =>
         objectAttribute.ConstructorArguments.Length > 0 && objectAttribute.ConstructorArguments[0].Value is true or int;
 
     static bool IsPubliclyReadable(ISymbol member) => member switch
@@ -190,7 +190,7 @@ public sealed class IneffectiveAnnotationAnalyzer : DiagnosticAnalyzer
         _ => true,
     };
 
-    static AttributeData? FindMessagePackObjectAttribute(INamedTypeSymbol type)
+    internal static AttributeData? FindMessagePackObjectAttribute(INamedTypeSymbol type)
     {
         foreach (var attribute in type.GetAttributes())
         {
@@ -232,7 +232,7 @@ public sealed class IneffectiveAnnotationAnalyzer : DiagnosticAnalyzer
         return FormatterSymbols.FindInheritedMessagePackObject(type) is not null;
     }
 
-    static Location PickLocation(ISymbol symbol)
+    internal static Location PickLocation(ISymbol symbol)
     {
         foreach (var location in symbol.Locations)
         {
