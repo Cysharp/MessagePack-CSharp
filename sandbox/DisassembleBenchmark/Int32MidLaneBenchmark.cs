@@ -144,10 +144,9 @@ using SerializerFoundation;
 // Resolved by the user's decision the same day: RedoxBenchmark is pinned to [GcConcurrent(false)] and
 // re-measured whole (its round 3, which also records what that setting costs the serialize rows).
 //
-// Still open: a VBMI tier of its own (the Token3 vpermb gathers) and a 128-bit one; whether
-// UInt32/Int64/UInt64ElementCodec, which gate the same two classes, get the lane too (not measured);
-// the 2-byte class (128..255, -128..-33); and the per-element scalar decode behind every lane, which
-// is what Index13 still pays.
+// Shipping now uses AVX2 for mixed runs too. On AVX2-only machines MidS is the previous
+// implementation. S8 is entirely 2-byte tokens of either sign, Half mixes fixint and uint8
+// in equal proportion, Sparse interrupts fixint runs with one uint16 in fifteen on average.
 //
 // Usage:
 //   dotnet run -c Release -- --verify
@@ -159,7 +158,7 @@ public class Int32MidLaneBenchmark
 {
     public const int N = 100_000;
 
-    [Params("U16", "S16", "Index13", "MeshIndices", "MarineFaces", "Mixed", "Small", "Large")]
+    [Params("U16", "S16", "Index13", "MeshIndices", "MarineFaces", "Mixed", "Small", "Large", "S8", "Half", "Sparse")]
     public string Dist = "U16";
 
     int[] data = default!;
@@ -199,6 +198,9 @@ public class Int32MidLaneBenchmark
         {
             data[i] = dist switch
             {
+                "S8" => rand.Next(2) == 0 ? rand.Next(128, 256) : rand.Next(-128, -32),
+                "Half" => rand.Next(0, 256),
+                "Sparse" => rand.Next(15) == 0 ? rand.Next(256, 65536) : rand.Next(0, 128),
                 "U16" => rand.Next(256, 65536),
                 "S16" => rand.Next(2) == 0 ? rand.Next(256, 32768) : rand.Next(-32768, -128),
                 "Index13" => i % 13 == 0 ? 41 : rand.Next(256, 9000),
