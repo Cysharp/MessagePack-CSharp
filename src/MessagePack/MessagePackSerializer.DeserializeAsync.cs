@@ -383,7 +383,7 @@ public static partial class MessagePackSerializer
         if (options.MessageProcessor is { DefinesMessageBoundaries: true })
         {
             // the array header and its elements are MessagePack tokens on the pipe; inside a container envelope they are not visible
-            throw new NotSupportedException("DeserializeElementsAsync reads the elements of a MessagePack array straight off the pipe, which a container-format MessageProcessor hides; read the whole message instead.");
+            throw new NotSupportedException("DeserializeElementsAsync reads the elements of a MessagePack array straight off the pipe, which a container-format MessageProcessor hides; read the whole message instead, or decompress with a Stream of your own and pass that with options that have no MessageProcessor.");
         }
         var count = await ReadArrayHeaderAsync(pipeReader, cancellationToken).ConfigureAwait(false);
         if (count == 0)

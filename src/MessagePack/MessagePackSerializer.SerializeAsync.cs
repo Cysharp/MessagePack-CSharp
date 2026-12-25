@@ -242,7 +242,7 @@ public static partial class MessagePackSerializer
     {
         if (options.MessageProcessor is { DefinesMessageBoundaries: true })
         {
-            throw new NotSupportedException("SerializeElementsAsync writes a MessagePack array header followed by its elements straight onto the pipe, which a container-format MessageProcessor cannot wrap as one message; serialize the whole collection instead.");
+            throw new NotSupportedException("SerializeElementsAsync writes a MessagePack array header followed by its elements straight onto the pipe, which a container-format MessageProcessor cannot wrap as one message; serialize the whole collection instead, or write into a compression Stream of your own with options that have no MessageProcessor.");
         }
     }
 
