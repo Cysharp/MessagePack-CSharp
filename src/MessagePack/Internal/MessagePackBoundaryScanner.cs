@@ -1,7 +1,3 @@
-#if NET9_0_OR_GREATER
-using System.Runtime.Intrinsics;
-#endif
-
 namespace MessagePack;
 
 /// <summary>
@@ -177,12 +173,10 @@ internal struct MessagePackBoundaryScanner
         Straddle,  // a multi-byte header starts at index but its length bytes are not all in the span; need is its size
     }
 
-    // The hot loop over one span. Classification is a jump table on the top three bits of the code byte
-    // (positive fixint x4, fixmap/fixarray, fixstr, 0xc0-0xdf, negative fixint) with the one-byte tokens handled
-    // in place, their payload skipped without leaving the loop when it is buffered, and the end-of-value test in each
-    // branch right after the decrement, so the loop head is a single compare. Only the multi-byte headers
-    // (str8+/bin/ext/array16+/map16+) and the numeric bodies go through TryReadToken.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    // Walk the common token classes directly. Runs can only consume complete values in this span,
+    // up to the outstanding count: even identical tokens after that belong to the next message.
+    // Keep one copy of the scan loop for single- and multi-segment input.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     static ScanStatus ScanSpan(ReadOnlySpan<byte> span, ref long remaining, ref long pending, ref int index, out int need)
     {
         need = 0;
@@ -190,7 +184,6 @@ internal struct MessagePackBoundaryScanner
         var i = index;
         var rem = remaining;
         var pend = pending;
-        ref var start = ref MemoryMarshal.GetReference(span);
 
         // a payload left over from the previous span
         if (pend > 0)
@@ -210,119 +203,119 @@ internal struct MessagePackBoundaryScanner
 
         while (i < length)
         {
-            var code = Unsafe.Add(ref start, i);
-            switch (code >> 5)
+            if (!MessagePackPrimitives.SkipFixIntsAndTryGetNextCode(span, ref i, ref rem, out var code))
             {
-                case 0:
-                case 1:
-                case 2:
-                case 3:
-                case 7: // positive/negative fixint
-                    i++;
-                    rem--;
+                if (rem == 0) goto done;
+                continue;
+            }
+            if (code < MessagePackCode.MinFixStr) // fixmap or fixarray
+            {
+                i++;
+                var count = code & 0x0f;
+                rem += ((code & 0x10) != 0 ? count : count << 1) - 1;
+                if (rem == 0) goto done;
+                continue;
+            }
+            if (code < MessagePackCode.Nil) // fixstr
+            {
+                var payload = code & 0x1f;
+                i++;
+                rem--;
+                var available = length - i;
+                if (available >= payload)
+                {
+                    i += payload;
+                    if (rem == 0) goto done;
+                    continue;
+                }
+                pend = payload - available;
+                i = length;
+                goto exhausted;
+            }
+            if (code <= MessagePackCode.True && code != MessagePackCode.NeverUsed) // nil or bool
+            {
+                i++;
+                rem--;
 #if NET9_0_OR_GREATER
-                    // bulk fixint skip: 32 (or 16) code bytes at once while they are all fixints (sbyte >= -32)
-                    if (Vector256.IsHardwareAccelerated)
-                    {
-                        while (rem >= 32 && length - i >= 32)
-                        {
-                            var v = Vector256.LoadUnsafe(ref start, (nuint)i).AsSByte();
-                            if (!Vector256.GreaterThanAll(v, Vector256.Create((sbyte)-33)))
-                            {
-                                break;
-                            }
-                            i += 32;
-                            rem -= 32;
-                        }
-                    }
-                    else if (Vector128.IsHardwareAccelerated)
-                    {
-                        // unmeasured (no ARM box here), same shape at half width
-                        while (rem >= 16 && length - i >= 16)
-                        {
-                            var v = Vector128.LoadUnsafe(ref start, (nuint)i).AsSByte();
-                            if (!Vector128.GreaterThanAll(v, Vector128.Create((sbyte)-33)))
-                            {
-                                break;
-                            }
-                            i += 16;
-                            rem -= 16;
-                        }
-                    }
+                // The range check only decides whether to search. The search must stop at 0xc1.
+                if (rem >= 32 && length - i >= 32 && span[i] is >= MessagePackCode.Nil and <= MessagePackCode.True)
+                {
+                    var count = (int)Math.Min(rem, length - i);
+                    var run = MessagePackPrimitives.CountLeadingNilOrBool(span.Slice(i, count));
+                    i += run;
+                    rem -= run;
+                }
 #endif
-                    if (rem == 0) goto done;
-                    continue;
-                case 4: // fixmap 0x80-0x8f (entries count twice), fixarray 0x90-0x9f
-                {
-                    i++;
-                    var count = code & 0x0f;
-                    rem += ((code & 0x10) != 0 ? count : count << 1) - 1;
-                    if (rem == 0) goto done;
-                    continue;
-                }
-                case 5: // fixstr, payload skipped in place when buffered
-                {
-                    var payload = code & 0x1f;
-                    i++;
-                    rem--;
-                    var available = length - i;
-                    if (available >= payload)
-                    {
-                        i += payload;
-                        if (rem == 0) goto done;
-                        continue;
-                    }
-                    pend = payload - available;
-                    i = length;
-                    goto exhausted;
-                }
-                default: // 0xc0-0xdf
-                {
-                    if (code == MessagePackCode.Nil || (byte)(code - MessagePackCode.False) < 2)
-                    {
-                        i++;
-                        rem--;
-                        if (rem == 0) goto done;
-                        continue;
-                    }
+                if (rem == 0) goto done;
+                continue;
+            }
 
-                    // numeric bodies, str8+/bin/ext headers, array16+/map16+, and 0xc1
-                    var result = MessagePackPrimitives.TryReadToken(span.Slice(i), out var payloadLength, out var childValueCount, out var tokenSize);
-                    if (result == DecodeResult.Success)
-                    {
-                        i += tokenSize;
-                        rem += childValueCount - 1;
-                        if (payloadLength > 0)
-                        {
-                            var available = length - i;
-                            if (available >= payloadLength)
-                            {
-                                i += (int)payloadLength;
-                            }
-                            else
-                            {
-                                pend = payloadLength - available;
-                                i = length;
-                                goto exhausted;
-                            }
-                        }
-                        if (rem == 0) goto done;
-                        continue;
-                    }
-                    if (result == DecodeResult.TokenMismatch)
-                    {
-                        throw new MessagePackSerializationException("The msgpack data contains the never-used code 0xc1");
-                    }
+            // The code is in 0xc0..0xdf. Only numbers and fixext still have a fixed width here.
+            int width = MessagePackPrimitives.FixedTokenSizes[code];
+            if (width != 0 && width <= length - i)
+            {
+                i += width;
+                if (--rem == 0) goto done;
 
-                    // InsufficientBuffer with the code byte present, so tokenSize is the token's exact requirement
-                    // and its length bytes run past this span
-                    index = i;
-                    remaining = rem;
-                    pending = pend;
-                    need = tokenSize;
-                    return ScanStatus.Straddle;
+                // Probe when the outstanding count is a multiple of eight. Checking every
+                // integer for a run is expensive when the widths vary unpredictably.
+                if ((rem & 7) == 0 && i < length && span[i] == code)
+                {
+                    int extra = CountFixedWidthRun(span.Slice(i), code, width, rem);
+                    i += extra * width;
+                    rem -= extra;
+                    if (rem == 0) goto done;
+                }
+                continue;
+            }
+
+            if (code is MessagePackCode.Str8 or MessagePackCode.Bin8 && length - i >= 2)
+            {
+                int size = 2 + span[i + 1];
+                if (length - i >= size)
+                {
+                    i += size;
+                    if (--rem == 0) goto done;
+                    continue;
                 }
             }
+
+            // The general reader handles split tokens (including a missing fixext type byte),
+            // variable-length headers, large containers and the reserved code.
+            var result = MessagePackPrimitives.TryReadToken(span.Slice(i), out var payloadLength, out var childValueCount, out var tokenSize);
+            if (result == DecodeResult.Success)
+            {
+                i += tokenSize;
+                rem += childValueCount - 1;
+                if (payloadLength > 0)
+                {
+                    var available = length - i;
+                    if (available >= payloadLength)
+                    {
+                        i += (int)payloadLength;
+                    }
+                    else
+                    {
+                        pend = payloadLength - available;
+                        i = length;
+                        goto exhausted;
+                    }
+                }
+                if (rem == 0) goto done;
+                continue;
+            }
+            if (result == DecodeResult.TokenMismatch)
+            {
+                throw new MessagePackSerializationException("The msgpack data contains the never-used code 0xc1");
+            }
+
+            // InsufficientBuffer with the code byte present, so tokenSize is the token's exact requirement
+            // and its length bytes run past this span
+            index = i;
+            remaining = rem;
+            pending = pend;
+            need = tokenSize;
+            return ScanStatus.Straddle;
         }
 
     exhausted:
@@ -336,5 +329,24 @@ internal struct MessagePackBoundaryScanner
         remaining = 0;
         pending = 0;
         return ScanStatus.Done;
+    }
+
+    // Check four code bytes at their expected spacing. Only advance if the entire group
+    // matches, otherwise leave it to the main loop. The bounds include all four payloads.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int CountFixedWidthRun(ReadOnlySpan<byte> span, byte code, int width, long remaining)
+    {
+        int limit = (int)Math.Min(remaining, span.Length / width);
+        int n = 0;
+        while (n <= limit - 4)
+        {
+            int offset = n * width;
+            if (MessagePackPrimitives.GetFixedCodeDifference(span, offset, width, code) != 0)
+            {
+                break;
+            }
+            n += 4;
+        }
+        return n;
     }
 }

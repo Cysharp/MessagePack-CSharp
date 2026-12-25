@@ -24,6 +24,7 @@ public class CollectionAndObjectTests
             {
                 "small" => rand.Next(-32, 128),
                 "large" => rand.Next(2) == 0 ? rand.Next(65536, int.MaxValue) : rand.Next(int.MinValue, -32768),
+                "byte" => rand.Next(2) == 0 ? rand.Next(128, 256) : rand.Next(-128, -32),
                 "mid" => rand.Next(2) == 0 ? rand.Next(256, 65536) : rand.Next(-32768, -128), // every token 3 bytes, both codes
                 "index" => i % 13 == 0 ? 41 : rand.Next(256, 9000), // an index buffer with a marker: mid runs shorter than 16
                 _ => rand.Next(8) switch
@@ -43,12 +44,13 @@ public class CollectionAndObjectTests
     }
 
     // SIMD chunk boundaries: 0/1/15/16/17/31/32/33/63/64/65/100/1000, every distribution.
-    // "mixed" exercises the scalar-chunk fallback inside the SIMD loop; "mid" and "index" the
+    // "mixed" exercises the variable-width shuffle; "mid" and "index" the
     // 3-byte-token superlane, whole and in runs shorter than its 16-element probe.
     [Theory]
     [InlineData("small")]
     [InlineData("mixed")]
     [InlineData("large")]
+    [InlineData("byte")]
     [InlineData("mid")]
     [InlineData("index")]
     public void Int32Array_AllSizes_MatchOracleAndRoundtrip(string distribution)
@@ -82,6 +84,172 @@ public class CollectionAndObjectTests
                 Assert.Equal(Oracle.Serialize(value), ours);
                 Assert.Equal(value, MessagePackSerializer.Deserialize<int[]>(ours));
             }
+        }
+    }
+
+    [Fact]
+    public void Int32Array_AllMixedTokenLayouts()
+    {
+        // Every sign/width combination for the first four reads and the first two
+        // triples of writes. Later elements prevent a homogeneous run taking over.
+        int[] choices = [-32, 127, -128, 255, -32768, 65535, int.MinValue, int.MaxValue];
+        int[] values = [0, 0, 0, 0, 0, 0, 128, 1, -33, -129, -32769, 256, 65536, 0, 1, -1];
+        for (int pattern = 0; pattern < 4096; pattern++)
+        {
+            for (int i = 0; i < 6; i++)
+            {
+                values[i] = choices[(pattern >> ((i % 4) * 3)) & 7];
+            }
+            var bytes = MessagePackSerializer.Serialize(values);
+            Assert.Equal(Oracle.Serialize(values), bytes);
+            Assert.Equal(values, MessagePackSerializer.Deserialize<int[]>(bytes));
+        }
+    }
+
+    [Fact]
+    public void UInt32Array_MixedWidthsAndHomogeneousRuns()
+    {
+        uint[] choices = [0, 127, 128, 255, 256, 65535, 65536, 0x80000000, uint.MaxValue];
+        var rand = new Random(42);
+        foreach (int length in (int[])[15, 16, 17, 31, 32, 33, 4095, 4096, 4097, 8207])
+        {
+            var values = new uint[length];
+            for (int mode = 0; mode < 4; mode++)
+            {
+                for (int i = 0; i < length; i++)
+                {
+                    values[i] = mode switch
+                    {
+                        0 => choices[rand.Next(choices.Length)],
+                        1 => (uint)rand.Next(128, 256),
+                        2 => (uint)rand.Next(256, 65536),
+                        _ => i % 15 == 0 ? uint.MaxValue : (uint)rand.Next(128),
+                    };
+                }
+                var bytes = MessagePackSerializer.Serialize(values);
+                Assert.Equal(Oracle.Serialize(values), bytes);
+                Assert.Equal(values, MessagePackSerializer.Deserialize<uint[]>(bytes));
+                Assert.Equal(values, MessagePackSerializer.Deserialize<uint[]>(Split(bytes, 37)));
+            }
+        }
+    }
+
+    [Fact]
+    public void UInt32Array_SignedEncodingsMustFit()
+    {
+        for (int slot = 0; slot < 16; slot++)
+        {
+            // A signed code at every possible boundary, among runs of each unsigned width.
+            foreach (var (code, width) in ((byte, int)[])[(0xcc, 2), (0xcd, 3), (0xce, 5)])
+            {
+                byte[] bytes = new byte[3 + 16 * width];
+                bytes[0] = MessagePackCode.Array16;
+                bytes[2] = 16;
+                for (int i = 0; i < 16; i++)
+                {
+                    bytes[3 + i * width] = code;
+                    bytes.AsSpan(4 + i * width, width - 1).Fill(0xff);
+                }
+                bytes[3 + slot * width] = (byte)(code + 4);
+                Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.Deserialize<uint[]>(bytes));
+                bytes[4 + slot * width] = 0x7f;
+                Assert.Equal(Oracle.Deserialize<uint[]>(bytes), MessagePackSerializer.Deserialize<uint[]>(bytes));
+            }
+            byte[] negativeFixint = [0xdc, 0, 16, .. new byte[32]];
+            negativeFixint[3 + slot] = 0xff;
+            Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.Deserialize<uint[]>(negativeFixint));
+        }
+    }
+
+    [Fact]
+    public void WideIntegerRuns_DoNotWritePastTheLastValidValue()
+    {
+        // 3 and 6 values exercise the 128- and 256-bit shuffles. The mixed
+        // reader can reach a wide run after consuming just four fixints.
+        foreach (int prefix in (int[])[0, 4])
+        foreach (int count in (int[])[3, 6])
+        {
+            var wire = new List<byte> { 0xdc, 0, 32 };
+            for (int i = 0; i < prefix; i++) wire.Add(1);
+            for (int i = 0; i < count; i++) wire.AddRange([0xce, 0, 1, 2, 3]);
+            wire.Add(0xc1); // reserved
+            int split = wire.Count;
+            wire.AddRange(new byte[32]);
+            var bytes = wire.ToArray();
+            Check(43, 1, 0x10203);
+            Check(43u, 1u, 0x10203u);
+
+            void Check<T>(T sentinel, T small, T large)
+            {
+                var expected = Enumerable.Repeat(small, prefix).Concat(Enumerable.Repeat(large, count))
+                    .Concat(Enumerable.Repeat(sentinel, 32 - count - prefix)).ToArray();
+                var values = Enumerable.Repeat(sentinel, 32).ToArray();
+                Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.Deserialize(bytes, ref values));
+                Assert.Equal(expected, values);
+                Array.Fill(values, sentinel);
+                Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.Deserialize(Split(bytes, split), ref values));
+                Assert.Equal(expected, values);
+            }
+        }
+    }
+
+    [Fact]
+    public void Int32Array_MixedReaderChecksEveryCodeAtEveryPosition()
+    {
+        // A prefix of wide tokens puts the last possible start at byte 15.
+        // Invalid codes and oversized uints must stop at the same byte as a
+        // scalar read, while non-minimal encodings (including 64-bit) still work.
+        foreach (byte fill in (byte[])[0, 0xff])
+        {
+            for (int slot = 0; slot < 4; slot++)
+            {
+                var bytes = new byte[40];
+                for (int i = 0; i < slot; i++) bytes[i * 5] = MessagePackCode.Int32;
+                int offset = slot * 5;
+                bytes.AsSpan(offset + 1).Fill(fill);
+                for (int code = 0; code < 256; code++)
+                {
+                    bytes[offset] = (byte)code;
+                    bool valid = TryReadInt32(bytes.AsSpan(offset), out int value, out int size) == DecodeResult.Success;
+                    var buffer = new ReadOnlySpanReadBuffer(bytes);
+                    var actual = new int[16];
+                    try
+                    {
+                        default(Int32ElementCodec).ReadElements(ref buffer, actual);
+                    }
+                    catch (MessagePackSerializationException)
+                    {
+                        Assert.False(valid);
+                        Assert.Equal(offset, bytes.Length - buffer.BytesRemaining);
+                        continue;
+                    }
+                    Assert.True(valid);
+                    Assert.Equal(value, actual[slot]);
+                    Assert.Equal(offset + size + 15 - slot, bytes.Length - buffer.BytesRemaining);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void Int32Array_ByteRunAllowsNonMinimalTokens()
+    {
+        byte[] bytes = new byte[3 + 16 * 2];
+        bytes[0] = MessagePackCode.Array16;
+        bytes[2] = 16;
+        for (int i = 0; i < 16; i++)
+        {
+            bytes[3 + 2 * i] = (i & 1) == 0 ? MessagePackCode.UInt8 : MessagePackCode.Int8;
+            bytes[4 + 2 * i] = (byte)((i / 2) * 35);
+        }
+        Assert.Equal(Oracle.Deserialize<int[]>(bytes), MessagePackSerializer.Deserialize<int[]>(bytes));
+        for (int i = 0; i < 16; i++)
+        {
+            int offset = 3 + 2 * i;
+            byte code = bytes[offset];
+            bytes[offset] = MessagePackCode.Nil;
+            Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.Deserialize<int[]>(bytes));
+            bytes[offset] = code;
         }
     }
 
@@ -218,6 +386,17 @@ public class CollectionAndObjectTests
         }
     }
 
+    static System.Buffers.ReadOnlySequence<byte> Split(byte[] bytes, int chunkSize)
+    {
+        var first = new Chunk(bytes.AsMemory(0, Math.Min(chunkSize, bytes.Length)));
+        var last = first;
+        for (int i = chunkSize; i < bytes.Length; i += chunkSize)
+        {
+            last = last.Append(bytes.AsMemory(i, Math.Min(chunkSize, bytes.Length - i)));
+        }
+        return new System.Buffers.ReadOnlySequence<byte>(first, 0, last, last.Memory.Length);
+    }
+
     sealed class Chunk : System.Buffers.ReadOnlySequenceSegment<byte>
     {
         public Chunk(ReadOnlyMemory<byte> memory) => Memory = memory;
@@ -233,23 +412,21 @@ public class CollectionAndObjectTests
     [InlineData(1)]
     [InlineData(7)]
     [InlineData(16)]
+    [InlineData(19)]
+    [InlineData(20)]
+    [InlineData(31)]
+    [InlineData(32)]
     [InlineData(64)]
     public void Int32Array_SequenceSegmentBoundaries_Roundtrip(int chunkSize)
     {
         // the SIMD deserialize loop needs 16 contiguous bytes; short windows at segment
         // boundaries must fall to the scalar chunk (which stitches) and then RESUME SIMD
-        foreach (var distribution in (string[])["small", "mixed", "large", "mid", "index"])
+        foreach (var distribution in (string[])["small", "mixed", "large", "mid", "index", "byte"])
         {
             var expected = MakeInts(1000, distribution);
             var bytes = MessagePackSerializer.Serialize(expected);
 
-            var first = new Chunk(bytes.AsMemory(0, Math.Min(chunkSize, bytes.Length)));
-            var last = first;
-            for (int i = chunkSize; i < bytes.Length; i += chunkSize)
-            {
-                last = last.Append(bytes.AsMemory(i, Math.Min(chunkSize, bytes.Length - i)));
-            }
-            var seq = new System.Buffers.ReadOnlySequence<byte>(first, 0, last, last.Memory.Length);
+            var seq = Split(bytes, chunkSize);
 
             Assert.Equal(expected, MessagePackSerializer.Deserialize<int[]>(seq));
         }
@@ -323,13 +500,7 @@ public class CollectionAndObjectTests
             var expected = MakeInts(1000, distribution);
             var bytes = MessagePackSerializer.Serialize(expected);
 
-            var first = new Chunk(bytes.AsMemory(0, Math.Min(chunkSize, bytes.Length)));
-            var last = first;
-            for (int i = chunkSize; i < bytes.Length; i += chunkSize)
-            {
-                last = last.Append(bytes.AsMemory(i, Math.Min(chunkSize, bytes.Length - i)));
-            }
-            var seq = new System.Buffers.ReadOnlySequence<byte>(first, 0, last, last.Memory.Length);
+            var seq = Split(bytes, chunkSize);
 
             Assert.Equal(expected, MessagePackSerializer.Deserialize<List<int>>(seq));
         }

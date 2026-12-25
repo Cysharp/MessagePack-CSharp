@@ -200,6 +200,9 @@ public sealed record MemberModel(
     string? OmitCondition = null)
 {
     public string Id => this.UniqueId ?? this.Name;
+
+    // Expected wire bytes including the tag. Zero if the reader cannot safely batch this member.
+    internal int BatchReadWidth { get; init; }
 }
 
 // a closed instantiation of a generic [MessagePackObject] type reachable from a model's serialized members: the factory

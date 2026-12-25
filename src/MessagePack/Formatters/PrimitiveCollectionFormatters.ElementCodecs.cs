@@ -514,6 +514,11 @@ internal readonly struct Int32ElementCodec : IElementCodec<int>
     // itself. The cap bounds the reservation for huge arrays (4096 * 5 = 20KB).
     internal const int SerializeRegionElements = 4096;
 
+#if NET9_0_OR_GREATER
+    // A profile trained only on mixed inputs left class-initialization helpers in
+    // every later mid/wide shuffle on .NET 11. Optimize all widths from the outset.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+#endif
     public void WriteElements<TWriteBuffer>(ref TWriteBuffer buffer, ReadOnlySpan<int> source)
         where TWriteBuffer : struct, IWriteBuffer
 #if NET9_0_OR_GREATER
@@ -585,6 +590,12 @@ internal readonly struct Int32ElementCodec : IElementCodec<int>
                             written += 24;
                             i += 8;
                         }
+                    }
+                    else if (Avx2.IsSupported)
+                    {
+                        written += MixedInt32Tokens.Write6(v.GetLower(), ref Unsafe.Add(ref d, written), unsigned: false);
+                        written += MixedInt32Tokens.Write6(Vector256.LoadUnsafe(ref src, (nuint)(i + 6)), ref Unsafe.Add(ref d, written), unsigned: false);
+                        i += 12;
                     }
                     else
                     {
@@ -662,6 +673,17 @@ internal readonly struct Int32ElementCodec : IElementCodec<int>
                             written += 24;
                             i += 8;
                         }
+                    }
+                    else if (Avx2.IsSupported && Avx2.TestZ(a | b, Vector256.Create(~255)))
+                    {
+                        written += MixedInt32Tokens.WriteBytes16(a, b, ref Unsafe.Add(ref d, written));
+                        i += 16;
+                    }
+                    else if (Avx2.IsSupported)
+                    {
+                        written += MixedInt32Tokens.Write6(a, ref Unsafe.Add(ref d, written), unsigned: false);
+                        written += MixedInt32Tokens.Write6(Vector256.LoadUnsafe(ref src, (nuint)(i + 6)), ref Unsafe.Add(ref d, written), unsigned: false);
+                        i += 12;
                     }
                     else
                     {
@@ -839,6 +861,9 @@ internal readonly struct Int32ElementCodec : IElementCodec<int>
     }
 #endif
 
+#if NET9_0_OR_GREATER
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)] // see WriteElements
+#endif
     public void ReadElements<TReadBuffer>(ref TReadBuffer buffer, Span<int> destination)
         where TReadBuffer : struct, IReadBuffer
 #if NET9_0_OR_GREATER
@@ -934,18 +959,19 @@ internal readonly struct Int32ElementCodec : IElementCodec<int>
                         // code validity is (0xce | 0xd2) at the six code positions; the
                         // uint-overflow test shifts the 0xce positions onto the following
                         // payload byte's movemask bit, since a 0xce token with its
-                        // payload MSB set must reach the scalar reader to throw. The
-                        // stores' garbage tails land in dst slots decoded by the next
-                        // iteration or the scalar tail.
+                        // payload MSB set must reach the scalar reader to throw.
+                        // Write exactly six elements. A subsequent invalid token must
+                        // leave the rest of a caller-supplied destination untouched.
                         var w = Vector256.LoadUnsafe(ref MemoryMarshal.GetReference(window));
                         uint ce = Vector256.Equals(w, Vector256.Create(MessagePackCode.UInt32)).ExtractMostSignificantBits();
                         uint d2 = Vector256.Equals(w, Vector256.Create(MessagePackCode.Int32)).ExtractMostSignificantBits();
                         uint msb = w.ExtractMostSignificantBits();
                         if (((ce | d2) & 0x2108421u) == 0x2108421u && (((ce & 0x2108421u) << 1) & msb) == 0)
                         {
-                            var shuffled = Avx2.Shuffle(w, WeaveTables.Token5DecodeShuffle256);
-                            shuffled.GetLower().StoreUnsafe(ref Unsafe.As<int, byte>(ref dst), (nuint)i * 4);
-                            shuffled.GetUpper().StoreUnsafe(ref Unsafe.As<int, byte>(ref dst), ((nuint)i * 4) + 12);
+                            var shuffled = Avx2.Shuffle(w, WeaveTables.Token5DecodeShuffle256).AsInt32();
+                            var values = Avx2.PermuteVar8x32(shuffled, Vector256.Create(0, 1, 2, 4, 2, 4, 5, 6));
+                            values.GetLower().StoreUnsafe(ref dst, (nuint)i);
+                            values.GetUpper().StoreUnsafe(ref dst, (nuint)(i + 2));
                             buffer.Advance(30);
                             i += 6;
                             continue;
@@ -970,8 +996,9 @@ internal readonly struct Int32ElementCodec : IElementCodec<int>
                         uint msb = w.ExtractMostSignificantBits();
                         if (((ce | d2) & 0x421u) == 0x421u && (((ce & 0x421u) << 1) & msb) == 0)
                         {
-                            Ssse3.Shuffle(w, WeaveTables.Token5DecodeShuffle128)
-                                .StoreUnsafe(ref Unsafe.As<int, byte>(ref dst), (nuint)i * 4);
+                            var values = Ssse3.Shuffle(w, WeaveTables.Token5DecodeShuffle128).AsInt32();
+                            values.GetLower().StoreUnsafe(ref dst, (nuint)i);
+                            Unsafe.Add(ref dst, i + 2) = values.GetElement(2);
                             buffer.Advance(15);
                             i += 3;
                             continue;
@@ -984,9 +1011,47 @@ internal readonly struct Int32ElementCodec : IElementCodec<int>
                         i += 16;
                         continue;
                     }
+
+                    if (Avx2.IsSupported && window.Length >= 32)
+                    {
+                        // Each word holds [0xcc|0xd0, payload]. Code bit 4 selects
+                        // sign extension, including for non-minimal encodings.
+                        var w = Vector256.LoadUnsafe(ref MemoryMarshal.GetReference(window));
+                        uint tags = Vector256.Equals(w, Vector256.Create(MessagePackCode.UInt8)).ExtractMostSignificantBits()
+                            | Vector256.Equals(w, Vector256.Create(MessagePackCode.Int8)).ExtractMostSignificantBits();
+                        if ((tags & 0x55555555u) == 0x55555555u)
+                        {
+                            var tokens = w.AsInt16();
+                            var isInt8 = (tokens << 11) >> 15;
+                            var values = (tokens >> 8) & (isInt8 | Vector256.Create((short)255));
+                            Avx2.ConvertToVector256Int32(values.GetLower()).StoreUnsafe(ref dst, (nuint)i);
+                            Avx2.ConvertToVector256Int32(values.GetUpper()).StoreUnsafe(ref dst, (nuint)(i + 8));
+                            buffer.Advance(32);
+                            i += 16;
+                            continue;
+                        }
+                    }
+
+                    if (Avx2.IsSupported && window.Length >= 20)
+                    {
+                        int consumed = MixedByteTokens.TryReadInt32(ref Unsafe.Add(ref dst, i), codes, out int n);
+                        if (consumed != 0)
+                        {
+                            buffer.Advance(consumed);
+                            i += n;
+                            continue;
+                        }
+                        int used = MixedInt32Tokens.TryRead4(ref MemoryMarshal.GetReference(window), codes, ref Unsafe.Add(ref dst, i), unsigned: false);
+                        if (used != 0)
+                        {
+                            buffer.Advance(used);
+                            i += 4;
+                            continue;
+                        }
+                    }
                 }
 
-                // mixed chunk or short window: scalar for these 16, then try SIMD again
+                // Unsupported token or short window: read 16 scalars, then try SIMD again.
                 int end = i + 16;
                 for (; i < end; i++)
                 {
@@ -1038,8 +1103,7 @@ internal readonly struct Int32ElementCodec : IElementCodec<int>
 /// <summary>
 /// sbyte element core. A fixint token is exactly the value's own two's-complement byte,
 /// so a 16-lane run with no element in [-128, -33] copies verbatim in BOTH directions —
-/// the gate is the same biased-range compare as the int32 fixint superlane. Runs
-/// containing int8 tokens (0xd0, 2 bytes) fall to the scalar ladder.
+/// the gate is the same biased-range compare as the int32 fixint superlane.
 /// </summary>
 internal readonly struct SByteElementCodec : IElementCodec<sbyte>
 {
@@ -1080,7 +1144,7 @@ internal readonly struct SByteElementCodec : IElementCodec<sbyte>
             {
                 // width cascade: probe the widest all-fixint run first; a mixed wide chunk
                 // falls to the next width, which localizes the stragglers, and finally to
-                // the scalar-16 chunk. The gate is the same at every width: (b + 0x20)
+                // a 16-element chunk. The gate is the same at every width: (b + 0x20)
                 // wraps negative fixints to 0x00-0x1f, leaves 0x00-0x7f at 0x20-0x9f, and
                 // pushes int8 territory above 0x9f; a passing run stores verbatim.
                 while (regionEnd - i >= 16)
@@ -1115,9 +1179,14 @@ internal readonly struct SByteElementCodec : IElementCodec<sbyte>
                         written += 16;
                         i += 16;
                     }
+                    else if (Ssse3.IsSupported)
+                    {
+                        uint mask = Vector128.ExtractMostSignificantBits(Vector128.GreaterThan(biased, Vector128.Create((byte)0x9f)));
+                        written += MixedByteTokens.Write16(ref Unsafe.Add(ref d, written), v, mask, MessagePackCode.Int8);
+                        i += 16;
+                    }
                     else
                     {
-                        // int8 stragglers mixed in: scalar for these 16, then re-probe
                         int end = i + 16;
                         for (; i < end; i++)
                         {
@@ -1186,8 +1255,19 @@ internal readonly struct SByteElementCodec : IElementCodec<sbyte>
                         i += 16;
                         continue;
                     }
+                    if (Ssse3.IsSupported)
+                    {
+                        uint mask = Vector128.ExtractMostSignificantBits(Vector128.GreaterThan(biased, Vector128.Create((byte)0x9f)));
+                        int consumed = MixedByteTokens.TryRead(ref Unsafe.As<sbyte, byte>(ref dst), ref i, codes, mask, MessagePackCode.Int8);
+                        if (consumed != 0)
+                        {
+                            buffer.Advance(consumed);
+                            continue;
+                        }
+                    }
                 }
-                // mixed chunk or short window: scalar for these 16, then try SIMD again
+                // An unusual encoding, no shuffle support or a short window: let ReadSByte
+                // handle wider encodings, segment seams and any error at the offending token.
                 int end = i + 16;
                 for (; i < end; i++)
                 {
@@ -1204,10 +1284,9 @@ internal readonly struct SByteElementCodec : IElementCodec<sbyte>
 }
 
 /// <summary>
-/// byte element core (uint8 tokens). byte[] itself is bin-format, so this core serves only the
-/// byte-backed enum collections. A positive fixint token is the value byte itself, so a 16-lane
-/// run with every element &lt;= 0x7f copies verbatim in BOTH directions; runs containing uint8
-/// tokens (0xcc, 2 bytes) fall to the scalar ladder.
+/// Byte element core for byte-backed enums, List&lt;byte&gt; and the array-of-integers form of byte[].
+/// A positive fixint token is the value byte itself, so a 16-lane run with every element
+/// &lt;= 0x7f copies verbatim in both directions.
 /// </summary>
 internal readonly struct ByteElementCodec : IElementCodec<byte>
 {
@@ -1279,9 +1358,13 @@ internal readonly struct ByteElementCodec : IElementCodec<byte>
                         written += 16;
                         i += 16;
                     }
+                    else if (Ssse3.IsSupported)
+                    {
+                        written += MixedByteTokens.Write16(ref Unsafe.Add(ref d, written), v, Vector128.ExtractMostSignificantBits(v), MessagePackCode.UInt8);
+                        i += 16;
+                    }
                     else
                     {
-                        // uint8 stragglers mixed in: scalar for these 16, then re-probe
                         int end = i + 16;
                         for (; i < end; i++)
                         {
@@ -1348,8 +1431,17 @@ internal readonly struct ByteElementCodec : IElementCodec<byte>
                         i += 16;
                         continue;
                     }
+                    if (Ssse3.IsSupported)
+                    {
+                        int consumed = MixedByteTokens.TryRead(ref dst, ref i, codes, Vector128.ExtractMostSignificantBits(codes), MessagePackCode.UInt8);
+                        if (consumed != 0)
+                        {
+                            buffer.Advance(consumed);
+                            continue;
+                        }
+                    }
                 }
-                // mixed chunk or short window: scalar for these 16, then try SIMD again
+                // As for ReadSByte, the scalar reader handles all other encodings and errors.
                 int end = i + 16;
                 for (; i < end; i++)
                 {
@@ -1967,7 +2059,7 @@ internal readonly struct UInt32ElementCodec : IElementCodec<uint>
 #if NET9_0_OR_GREATER
             if (Vector512.IsHardwareAccelerated && Avx512F.IsSupported)
             {
-                while (i + 16 <= regionEnd)
+                while (regionEnd - i >= 16)
                 {
                     var v = Vector512.LoadUnsafe(ref src, (nuint)i);
                     if (Vector512.LessThanOrEqualAll(v, Vector512.Create(127u)))
@@ -1992,6 +2084,12 @@ internal readonly struct UInt32ElementCodec : IElementCodec<uint>
                         written += 80;
                         i += 16;
                     }
+                    else if (Avx2.IsSupported)
+                    {
+                        written += MixedInt32Tokens.Write6(v.GetLower().AsInt32(), ref Unsafe.Add(ref d, written), unsigned: true);
+                        written += MixedInt32Tokens.Write6(Vector256.LoadUnsafe(ref src, (nuint)(i + 6)).AsInt32(), ref Unsafe.Add(ref d, written), unsigned: true);
+                        i += 12;
+                    }
                     else
                     {
                         int end = i + 16;
@@ -2004,7 +2102,7 @@ internal readonly struct UInt32ElementCodec : IElementCodec<uint>
             }
             else if (Vector256.IsHardwareAccelerated)
             {
-                while (i + 16 <= regionEnd)
+                while (regionEnd - i >= 16)
                 {
                     var a = Vector256.LoadUnsafe(ref src, (nuint)i);
                     var b = Vector256.LoadUnsafe(ref src, (nuint)(i + 8));
@@ -2035,6 +2133,17 @@ internal readonly struct UInt32ElementCodec : IElementCodec<uint>
                         written += 80;
                         i += 16;
                     }
+                    else if (Avx2.IsSupported && Avx2.TestZ(a | b, Vector256.Create(~255u)))
+                    {
+                        written += MixedInt32Tokens.WriteBytes16(a.AsInt32(), b.AsInt32(), ref Unsafe.Add(ref d, written));
+                        i += 16;
+                    }
+                    else if (Avx2.IsSupported)
+                    {
+                        written += MixedInt32Tokens.Write6(a.AsInt32(), ref Unsafe.Add(ref d, written), unsigned: true);
+                        written += MixedInt32Tokens.Write6(Vector256.LoadUnsafe(ref src, (nuint)(i + 6)).AsInt32(), ref Unsafe.Add(ref d, written), unsigned: true);
+                        i += 12;
+                    }
                     else
                     {
                         int end = i + 16;
@@ -2047,7 +2156,7 @@ internal readonly struct UInt32ElementCodec : IElementCodec<uint>
             }
             else if (Vector128.IsHardwareAccelerated)
             {
-                while (i + 16 <= regionEnd)
+                while (regionEnd - i >= 16)
                 {
                     var a = Vector128.LoadUnsafe(ref src, (nuint)i);
                     var b = Vector128.LoadUnsafe(ref src, (nuint)(i + 4));
@@ -2145,7 +2254,7 @@ internal readonly struct UInt32ElementCodec : IElementCodec<uint>
 #if NET9_0_OR_GREATER
         if (Vector128.IsHardwareAccelerated)
         {
-            while (i + 16 <= count)
+            while (count - i >= 16)
             {
                 var window = buffer.GetUnreadSpan();
                 if (window.Length >= 16)
@@ -2198,9 +2307,10 @@ internal readonly struct UInt32ElementCodec : IElementCodec<uint>
                         var w = Vector256.LoadUnsafe(ref MemoryMarshal.GetReference(window));
                         if ((Vector256.Equals(w, Vector256.Create(MessagePackCode.UInt32)).ExtractMostSignificantBits() & 0x2108421u) == 0x2108421u)
                         {
-                            var shuffled = Avx2.Shuffle(w, WeaveTables.Token5DecodeShuffle256);
-                            shuffled.GetLower().StoreUnsafe(ref Unsafe.As<uint, byte>(ref dst), (nuint)i * 4);
-                            shuffled.GetUpper().StoreUnsafe(ref Unsafe.As<uint, byte>(ref dst), ((nuint)i * 4) + 12);
+                            var shuffled = Avx2.Shuffle(w, WeaveTables.Token5DecodeShuffle256).AsInt32();
+                            var values = Avx2.PermuteVar8x32(shuffled, Vector256.Create(0, 1, 2, 4, 2, 4, 5, 6)).AsUInt32();
+                            values.GetLower().StoreUnsafe(ref dst, (nuint)i);
+                            values.GetUpper().StoreUnsafe(ref dst, (nuint)(i + 2));
                             buffer.Advance(30);
                             i += 6;
                             continue;
@@ -2211,8 +2321,9 @@ internal readonly struct UInt32ElementCodec : IElementCodec<uint>
                         var w = Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(window));
                         if ((Vector128.Equals(w, Vector128.Create(MessagePackCode.UInt32)).ExtractMostSignificantBits() & 0x421u) == 0x421u)
                         {
-                            Ssse3.Shuffle(w, WeaveTables.Token5DecodeShuffle128)
-                                .StoreUnsafe(ref Unsafe.As<uint, byte>(ref dst), (nuint)i * 4);
+                            var values = Ssse3.Shuffle(w, WeaveTables.Token5DecodeShuffle128).AsUInt32();
+                            values.GetLower().StoreUnsafe(ref dst, (nuint)i);
+                            Unsafe.Add(ref dst, i + 2) = values.GetElement(2);
                             buffer.Advance(15);
                             i += 3;
                             continue;
@@ -2223,6 +2334,55 @@ internal readonly struct UInt32ElementCodec : IElementCodec<uint>
                         buffer.Advance(80);
                         i += 16;
                         continue;
+                    }
+
+                    if (Avx2.IsSupported && window.Length >= 20)
+                    {
+                        // Isolated larger integers interrupt the 16-value gate. Retire eight
+                        // complete positive fixints at a time before trying the mixed decoder.
+                        if ((codes.ExtractMostSignificantBits() & 0xff) == 0)
+                        {
+                            Avx2.ConvertToVector256Int32(codes).AsUInt32().StoreUnsafe(ref dst, (nuint)i);
+                            buffer.Advance(8);
+                            i += 8;
+                            continue;
+                        }
+                        if (window.Length >= 32)
+                        {
+                            var w = Vector256.LoadUnsafe(ref MemoryMarshal.GetReference(window));
+                            if ((Vector256.Equals(w, Vector256.Create(MessagePackCode.UInt8)).ExtractMostSignificantBits() & 0x55555555u) == 0x55555555u)
+                            {
+                                var values = w.AsUInt16() >> 8;
+                                Avx2.ConvertToVector256Int32(values.GetLower()).AsUInt32().StoreUnsafe(ref dst, (nuint)i);
+                                Avx2.ConvertToVector256Int32(values.GetUpper()).AsUInt32().StoreUnsafe(ref dst, (nuint)(i + 8));
+                                buffer.Advance(32);
+                                i += 16;
+                                continue;
+                            }
+                            if ((Vector256.Equals(w, Vector256.Create(MessagePackCode.UInt16)).ExtractMostSignificantBits() & 0x249249u) == 0x249249u)
+                            {
+                                var lanes = Vector256.Create(w.GetLower(), Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(window), 12));
+                                var values = Avx2.Shuffle(lanes, WeaveTables.Token3DecodeDwords256).AsUInt32();
+                                (values & Vector256.Create(65535u)).StoreUnsafe(ref dst, (nuint)i);
+                                buffer.Advance(24);
+                                i += 8;
+                                continue;
+                            }
+                        }
+                        int consumed = MixedByteTokens.TryReadInt32(ref Unsafe.As<uint, int>(ref Unsafe.Add(ref dst, i)), codes, out int n);
+                        if (consumed != 0)
+                        {
+                            buffer.Advance(consumed);
+                            i += n;
+                            continue;
+                        }
+                        int used = MixedInt32Tokens.TryRead4(ref MemoryMarshal.GetReference(window), codes, ref Unsafe.As<uint, int>(ref Unsafe.Add(ref dst, i)), unsigned: true);
+                        if (used != 0)
+                        {
+                            buffer.Advance(used);
+                            i += 4;
+                            continue;
+                        }
                     }
                 }
                 int end = i + 16;

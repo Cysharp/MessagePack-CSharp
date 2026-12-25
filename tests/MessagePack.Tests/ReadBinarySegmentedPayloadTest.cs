@@ -64,6 +64,32 @@ public class ReadBinarySegmentedPayloadTest
         Assert.Equal(0, buffer.BytesRemaining);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(16)]
+    [InlineData(37)]
+    public void ByteCollections_ReadBothWiresAcrossSegments(int chunkSize)
+    {
+        var payload = new byte[8193]; // one past a region reservation
+        new Random(42).NextBytes(payload);
+        var original = new List<byte> { 123 };
+        var target = original;
+        var integers = Split(MessagePackSerializer.Serialize(payload.ToList()), chunkSize);
+        var binary = Split(MessagePackSerializer.Serialize(payload), chunkSize);
+        MessagePackSerializer.Deserialize(binary, ref target);
+        Assert.Same(original, target);
+        Assert.Equal(payload, target);
+        target.Clear();
+        MessagePackSerializer.Deserialize(integers, ref target);
+        Assert.Same(original, target);
+        Assert.Equal(payload, target);
+        var array = new byte[payload.Length];
+        var sameSize = array;
+        MessagePackSerializer.Deserialize(integers, ref array);
+        Assert.Same(sameSize, array);
+        Assert.Equal(payload, array);
+    }
+
     [Fact]
     public void ReadBinary_TruncatedPayload_ThrowsDomainException()
     {

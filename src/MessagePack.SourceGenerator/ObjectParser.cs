@@ -377,7 +377,7 @@ static class ObjectParser
         var entries = new List<(string Name, ITypeSymbol Type, SetterKind Setter, int IntKey, string StringKey, bool RequiredModifier, LocationInfo? Location, CustomFormatterModel? Custom, string? ShadowedBaseType, bool ExplicitKey, bool Writable, bool NullRejectedOnSet, bool NullRejectedOnGet)>();
         var hasIntKey = false;
         var hasStringKey = keyAsPropertyName;
-        var intKeys = new HashSet<int>();
+        var intKeys = new Dictionary<int, ISymbol>();
         var stringKeys = new HashSet<string>();
         var valid = true;
         string? unknownMembersName = null;
@@ -613,12 +613,13 @@ static class ObjectParser
                     valid = false;
                     continue;
                 }
-                if (!intKeys.Add(key))
+                if (intKeys.ContainsKey(key))
                 {
                     diagnostics.Add(new DiagnosticInfo(Diagnostics.DuplicateKey, $"'{typeName}' declares key {key} more than once.", memberLocation));
                     valid = false;
                     continue;
                 }
+                intKeys.Add(key, symbol);
                 hasIntKey = true;
             }
             else
@@ -827,18 +828,16 @@ static class ObjectParser
             }
         }
 
-        var anyInit = false;
-        var anyRequiredModifier = false;
+        // Required class members need an object initializer (CS9035). Populating a struct skips
+        // construction, so an explicit parameterless [SerializationConstructor] also needs locals.
+        var useConstruction = constructorParameterCount > 0 || (attributedConstructor is not null && type.IsValueType)
+            || entries.Any(static e => e.Setter == SetterKind.Init)
+            || (!type.IsValueType && entries.Any(static e => e.RequiredModifier));
         var constructorSetsRequiredMembers = selectedConstructor is not null && HasAttribute(selectedConstructor, SetsRequiredMembersAttributeName);
         var models = new List<MemberModel>();
         for (int i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
-            if (entry.Setter == SetterKind.Init)
-            {
-                anyInit = true;
-            }
-            anyRequiredModifier |= entry.RequiredModifier;
             // (the reflection tier writes a readonly field under AllowPrivate, which generated code cannot: Writable)
             if (!suppressed && allowPrivate && type.IsGenericType && entry.Setter == SetterKind.None && entry.Writable && parameterIndexByEntry[i] < 0)
             {
@@ -864,6 +863,19 @@ static class ObjectParser
             }
             // a custom formatter overrides even the direct-writable primitives
             var (direct, directNullable) = entry.Custom is null ? ClassifyDirect(entry.Type) : (DirectKind.None, false);
+            // Constructor-bound records and init-only types read into locals. Only in-place
+            // population can execute a setter between reads of a shared span.
+            var width = entry.IntKey < 0 || directNullable ? 0 : direct switch
+            {
+                DirectKind.Boolean => 1,
+                DirectKind.Single => 5,
+                DirectKind.Double => 9,
+                _ => 0,
+            };
+            if (width != 0 && !useConstruction && (entry.Setter != SetterKind.Set || !IsPlainStore(intKeys[entry.IntKey])))
+            {
+                width = 0;
+            }
             models.Add(new MemberModel(
                 Name: entry.Name,
                 // `dynamic` would make every formatter call on the member a dynamic invocation, which cannot take the
@@ -911,7 +923,10 @@ static class ObjectParser
                 LegacyKeyPrefix: legacyKeyByKey.TryGetValue(entry.StringKey, out var legacyKey) ? legacyKey.Prefix : null,
                 LegacyKeySuffix: legacyKeyByKey.TryGetValue(entry.StringKey, out legacyKey) ? legacyKey.Suffix : null,
                 FrameBytes: FrameBytes(entry.Type),
-                OmitCondition: OmitConditionOf(omitPolicy, entry.Type, required: entry.RequiredModifier || requiredByConstructor, nullRejected: entry.NullRejectedOnGet)));
+                OmitCondition: OmitConditionOf(omitPolicy, entry.Type, required: entry.RequiredModifier || requiredByConstructor, nullRejected: entry.NullRejectedOnGet))
+            {
+                BatchReadWidth = width,
+            });
         }
 
         if (suppressed)
@@ -936,13 +951,6 @@ static class ObjectParser
                 models[i] = models[i] with { UniqueId = unique };
             }
         }
-
-        // a class with required members cannot be `new T()`-ed by the populate path (CS9035): route it through the
-        // construction shape, whose object initializer covers the required members.
-        // Structs never `new` on the populate path, which is why a struct's explicit parameterless
-        // [SerializationConstructor] (an initializer the author asked for) takes the construction shape too.
-        var useConstruction = constructorParameterCount > 0 || anyInit || (anyRequiredModifier && !type.IsValueType)
-            || (attributedConstructor is not null && type.IsValueType);
 
         if (AllowCircularReferences && useConstruction)
         {
@@ -1110,7 +1118,7 @@ static class ObjectParser
             IsValueType: type.IsValueType,
             AllowCircularReferences: AllowCircularReferences,
             IsStringKey: hasStringKey,
-            MaxIntKey: hasIntKey ? intKeys.Max() : -1,
+            MaxIntKey: hasIntKey ? intKeys.Keys.Max() : -1,
             ConstructorParameterCount: constructorParameterCount,
             UseConstruction: useConstruction,
             ConstructorSetsRequiredMembers: constructorSetsRequiredMembers,
@@ -2463,6 +2471,27 @@ static class ObjectParser
 
     // a namespace's dotted name without keyword escaping (`Acme.event`, where the default format gives `Acme.@event`)
     internal static readonly SymbolDisplayFormat MetadataNamespaceFormat = new(typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces);
+
+    // A batch advances the reader after the last assignment. A user setter can throw or mutate the
+    // input before then. Require a source auto-setter: a backing field alone does not rule out a
+    // custom setter, and a partial property's implementation can be in another declaration.
+    static bool IsPlainStore(ISymbol member)
+    {
+        if (member is IFieldSymbol) return true;
+        if (member is not IPropertySymbol { IsVirtual: false, IsOverride: false, IsAbstract: false,
+                IsExtern: false, SetMethod: not null, DeclaringSyntaxReferences.Length: 1 } property)
+        {
+            return false;
+        }
+        return property.DeclaringSyntaxReferences[0].GetSyntax() switch
+        {
+            ParameterSyntax => property.ContainingType.IsRecord, // synthesized positional property
+            PropertyDeclarationSyntax p => !p.Modifiers.Any(SyntaxKind.PartialKeyword)
+                && p.AccessorList?.Accessors.Any(static a => a.IsKind(SyntaxKind.SetAccessorDeclaration)
+                    && a.Body is null && a.ExpressionBody is null && a.SemicolonToken.IsKind(SyntaxKind.SemicolonToken)) == true,
+            _ => false,
+        };
+    }
 
     // The setter a property is written through: its own, or, for an override that declares only `get`, the one it
     // inherits (`derived.X = value` compiles). Such a member was written and then skipped on the way back.

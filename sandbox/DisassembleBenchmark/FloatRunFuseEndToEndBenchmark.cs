@@ -21,7 +21,8 @@ using System.Runtime.InteropServices;
 //   Array  Loop 8.87 / 9.19 us   Fused 6.66 / 6.68 us   ratio 0.75 / 0.73  (per element 8.9 -> 6.7 ns, 40 B allocated)
 //   Single Loop 10.13 / 10.21 ns Fused 8.09 / 8.31 ns   ratio 0.80 / 0.81
 // The blob loop's 0.50 dilutes to 0.73-0.81 behind the entry and the allocation, and it survives even on a single
-// object. Not in the generator: this is a measurement of the candidate, class shape (populate path) only.
+// object. These historical measurements compare the two hand-written class formatters. The Generated rows
+// below track the actual source generator against both of them.
 [GroupBenchmarksBy(BenchmarkLogicalGroupRule.ByCategory)]
 [CategoriesColumn]
 [MemoryDiagnoser]
@@ -63,25 +64,29 @@ public class FloatRunFuseEndToEndBenchmark
         }
         arrayPayload = MessagePackSerializer.Serialize(source, loop);
         singlePayload = MessagePackSerializer.Serialize(source[0], loop);
-        if (!arrayPayload.AsSpan().SequenceEqual(MessagePackSerializer.Serialize(source, fused)))
+        if (!arrayPayload.AsSpan().SequenceEqual(MessagePackSerializer.Serialize(source, fused)) ||
+            !arrayPayload.AsSpan().SequenceEqual(MessagePackSerializer.Serialize(source)))
         {
             throw new InvalidOperationException("the two formatters serialize differently");
         }
 
         var a = Array_Loop();
         var b = Array_Fused();
-        if (a.Length != ElementCount || b.Length != ElementCount)
+        var c = Array_Generated();
+        if (a.Length != ElementCount || b.Length != ElementCount || c.Length != ElementCount)
         {
             throw new InvalidOperationException("array length mismatch");
         }
         for (int i = 0; i < ElementCount; i++)
         {
-            if (!a[i].Bits().AsSpan().SequenceEqual(source[i].Bits()) || !b[i].Bits().AsSpan().SequenceEqual(source[i].Bits()))
+            if (!a[i].Bits().AsSpan().SequenceEqual(source[i].Bits()) || !b[i].Bits().AsSpan().SequenceEqual(source[i].Bits()) ||
+                !c[i].Bits().AsSpan().SequenceEqual(source[i].Bits()))
             {
                 throw new InvalidOperationException($"element {i} mismatch");
             }
         }
-        if (!Single_Loop().Bits().AsSpan().SequenceEqual(source[0].Bits()) || !Single_Fused().Bits().AsSpan().SequenceEqual(source[0].Bits()))
+        if (!Single_Loop().Bits().AsSpan().SequenceEqual(source[0].Bits()) || !Single_Fused().Bits().AsSpan().SequenceEqual(source[0].Bits()) ||
+            !Single_Generated().Bits().AsSpan().SequenceEqual(source[0].Bits()))
         {
             throw new InvalidOperationException("single object mismatch");
         }
@@ -93,11 +98,17 @@ public class FloatRunFuseEndToEndBenchmark
     [BenchmarkCategory("Array"), Benchmark]
     public Float3[] Array_Fused() => MessagePackSerializer.Deserialize<Float3[]>(arrayPayload, fused)!;
 
+    [BenchmarkCategory("Array"), Benchmark]
+    public Float3[] Array_Generated() => MessagePackSerializer.Deserialize<Float3[]>(arrayPayload)!;
+
     [BenchmarkCategory("Single"), Benchmark(Baseline = true)]
     public Float3 Single_Loop() => MessagePackSerializer.Deserialize<Float3>(singlePayload, loop)!;
 
     [BenchmarkCategory("Single"), Benchmark]
     public Float3 Single_Fused() => MessagePackSerializer.Deserialize<Float3>(singlePayload, fused)!;
+
+    [BenchmarkCategory("Single"), Benchmark]
+    public Float3 Single_Generated() => MessagePackSerializer.Deserialize<Float3>(singlePayload)!;
 }
 
 // the generated shape for a settable int-key class, member reads through buffer.ReadSingle()

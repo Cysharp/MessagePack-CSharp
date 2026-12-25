@@ -528,12 +528,13 @@ public class FloatRunFuseBenchmark
     }
 }
 
-public sealed class Float3
+[MessagePackObject]
+public sealed partial class Float3
 {
     // sentinels, so a member the payload never reached is distinguishable from one it set
-    public float X = -11f;
-    public float Y = -12f;
-    public float Z = -13f;
+    [Key(0)] public float X = -11f;
+    [Key(1)] public float Y = -12f;
+    [Key(2)] public float Z = -13f;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public long Checksum() => (long)BitConverter.SingleToInt32Bits(X) + BitConverter.SingleToInt32Bits(Y) + BitConverter.SingleToInt32Bits(Z);

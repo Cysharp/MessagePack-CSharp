@@ -49,6 +49,7 @@ if (args.Contains("--verify"))
     ok &= VerifyNullableRead();
     ok &= VerifyEnumArray();
     ok &= VerifyInt32MidLane();
+    ok &= VerifyCollectionRuns();
     ok &= VerifyObjectNilFirst();
     Console.WriteLine(ok ? "all OK" : "FAILED");
     return ok ? 0 : 1;
@@ -731,11 +732,45 @@ static bool VerifyInt32MidLane()
     }
 }
 
+static bool VerifyCollectionRuns()
+{
+    try
+    {
+        foreach (var shape in (string[])["Mixed", "Half", "Sparse", "Small", "U8", "U16", "Wide"])
+        {
+            new UInt32ArrayBenchmark { Distribution = shape }.Setup();
+        }
+        foreach (var shape in (string[])["Mixed", "Fixint", "Wide"])
+        {
+            foreach (var count in (int[])[8, 128, 32768])
+            {
+                new ByteCollectionBenchmark { Distribution = shape, Count = count }.Setup();
+            }
+        }
+        foreach (var shape in SkipBenchmark.Payloads)
+        {
+            new SkipBenchmark { Payload = shape }.Setup();
+        }
+        foreach (var shape in ArrayBoundaryScannerBenchmark.Payloads)
+        {
+            new ArrayBoundaryScannerBenchmark { Payload = shape }.Setup();
+        }
+        return true;
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"NG collection runs: {ex.Message}");
+        return false;
+    }
+}
+
 static bool VerifyFloatRunFuse()
 {
     try
     {
         FloatRunFuseBenchmark.VerifyCandidates();
+        new FloatRunFuseEndToEndBenchmark().Setup();
+        new FixedWidthMemberBenchmark().Setup();
         return true;
     }
     catch (Exception ex)
