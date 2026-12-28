@@ -1716,6 +1716,7 @@ static class ObjectParser
         var definition = named.OriginalDefinition;
         return definition.ContainingNamespace.ToDisplayString() switch
         {
+            "MessagePack" when definition.MetadataName == "OpenUnion`1" => "OpenUnionFormatter",
             "System.Collections.Generic" => definition.MetadataName switch
             {
                 "List`1" => "ListFormatter",

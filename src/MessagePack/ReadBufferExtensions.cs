@@ -652,18 +652,18 @@ public static class ReadBufferExtensions
         // Skip's capturing twin. The walk measures the value against a contiguous window first (escalating through
         // TryGetSpan when the value crosses a segment seam), then copies once and advances once,
         // so header widths and extension payloads survive byte-for-byte.
-        // MessagePackUnknownMembers is captured this way.
+        // MessagePackUnknownMembers and OpenUnion<T> capture their payloads this way.
 
         /// <summary>
         /// Reads exactly one value including its entire subtree and returns its bytes unchanged.
         /// </summary>
         public byte[] ReadRaw() => buffer.ReadRaw(rejectCircularReferences: false);
 
-        // The MessagePackUnknownMembers capture: a back-reference (ext 97) inside a captured value points at an
+        // In an unknown member or union case, a back-reference (ext 97) inside a captured value points at an
         // instance defined elsewhere in the payload it came from. Replayed into another serialization it would resolve
         // against that serialization's ids, to a different instance, silently when the types happen to agree, so the
-        // capture refuses it. (A definition envelope inside the packet is left alone: replayed, its id either stays
-        // unique or the reader throws on the duplicate, never a silent rebinding.)
+        // capture refuses it. Definition envelopes are indistinguishable from ordinary pairs. OpenUnion
+        // reserves possible ids for subsequent definitions on replay without changing the captured bytes.
         internal byte[] ReadRaw(bool rejectCircularReferences)
         {
             var span = buffer.GetUnreadSpan();

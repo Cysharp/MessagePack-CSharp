@@ -48,8 +48,40 @@ public struct SerializeState
     int remainingDepth;
 
     // Circular-reference identity table ([MessagePackObject(AllowCircularReferences = true)]).
-    // Only the generated formatters of annotated types call TrackCircularReference, so untracked graphs never allocate it.
-    Dictionary<object, uint>? circularReferences;
+    // Created only for a tracked object or a possible definition in an opaque union case.
+    CircularReferenceTable? circularReferences;
+
+    sealed class CircularReferenceTable() : Dictionary<object, uint>(ReferenceEqualityComparer.Instance)
+    {
+        ulong nextId;
+        HashSet<uint>? reserved;
+        HashSet<OpenUnionReferenceIds>? sources;
+
+        internal void Reserve(OpenUnionReferenceIds source)
+        {
+            nextId = Math.Max(nextId, source.NextId);
+            // Import each sparse set once even when a message contains many captured cases.
+            if (source.SparseIds is { } ids && (sources ??= new()).Add(source))
+            {
+                (reserved ??= new(HashFloodingResistantEqualityComparer.Get<uint>())).UnionWith(ids);
+            }
+        }
+
+        internal uint AllocateId()
+        {
+            while (nextId <= uint.MaxValue && reserved?.Remove((uint)nextId) == true)
+            {
+                nextId++;
+            }
+            if (nextId > uint.MaxValue)
+            {
+                throw new MessagePackSerializationException("No circular-reference ids remain after replaying unknown union cases.");
+            }
+            return (uint)nextId++;
+        }
+    }
+
+    internal void ReserveCircularReferenceIds(OpenUnionReferenceIds ids) => (circularReferences ??= new()).Reserve(ids);
 
     /// <summary>Creates state with the given depth limit. Zero means unlimited.</summary>
     public SerializeState(int maxDepth)
@@ -89,12 +121,12 @@ public struct SerializeState
     [EditorBrowsable(EditorBrowsableState.Never)]
     public bool TrackCircularReference(object value, out uint referenceId)
     {
-        var map = circularReferences ??= new Dictionary<object, uint>(ReferenceEqualityComparer.Instance);
+        var map = circularReferences ??= new();
         if (map.TryGetValue(value, out referenceId))
         {
             return true;
         }
-        referenceId = (uint)map.Count;
+        referenceId = map.AllocateId();
         map.Add(value, referenceId);
         return false;
     }
@@ -107,6 +139,10 @@ public struct SerializeState
 [StructLayout(LayoutKind.Auto)]
 public struct DeserializeState
 {
+    // All opaque cases in one message share the same reservations. Earlier cases must know about
+    // later definitions when the relay assigns ids to objects between them.
+    internal OpenUnionReferenceIds? OpenUnionIds;
+
     // Same countdown scheme as SerializeState.
     int remainingDepth;
 
@@ -151,6 +187,8 @@ public struct DeserializeState
     // exactly the bytes it hands the formatter.
     internal void Reset(int maxDepth, long messageLength)
     {
+        // An element may already be in the caller's hands when the next one arrives.
+        OpenUnionIds = null;
         remainingDepth = maxDepth <= 0 ? 0 : maxDepth + 1;
         remainingDeclaredElements = messageLength;
     }
