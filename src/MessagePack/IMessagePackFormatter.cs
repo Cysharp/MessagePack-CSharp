@@ -48,8 +48,47 @@ public struct SerializeState
     int remainingDepth;
 
     // Circular-reference identity table ([MessagePackObject(AllowCircularReferences = true)]).
-    // Only the generated formatters of annotated types call TrackCircularReference, so untracked graphs never allocate it.
-    Dictionary<object, uint>? circularReferences;
+    // Created only for a tracked object or a possible definition in an opaque union case.
+    CircularReferenceTable? circularReferences;
+
+    sealed class CircularReferenceTable() : Dictionary<object, uint>(ReferenceEqualityComparer.Instance)
+    {
+        // Ordinary writers assign ids from zero by dictionary count (an int). After replaying an
+        // opaque definition use the other half of the uint space. A plain pair can look exactly like
+        // a definition, so counting such pairs could advance us into a later case's real id.
+        const uint RelayStart = 1u << 31;
+        ulong nextId;
+        HashSet<uint>? reserved;
+
+        internal void Reserve(uint id)
+        {
+            if (nextId < RelayStart)
+            {
+                nextId = RelayStart;
+            }
+            // The sender may itself have relayed the message. Keep sparse ids sparse, and use
+            // the same comparer as the reader since the ids come from the payload.
+            if (id >= nextId)
+            {
+                (reserved ??= new(HashFloodingResistantEqualityComparer.Get<uint>())).Add(id);
+            }
+        }
+
+        internal uint AllocateId()
+        {
+            while (nextId <= uint.MaxValue && reserved?.Remove((uint)nextId) == true)
+            {
+                nextId++;
+            }
+            if (nextId > uint.MaxValue)
+            {
+                throw new MessagePackSerializationException("No circular-reference ids remain after replaying unknown union cases.");
+            }
+            return (uint)nextId++;
+        }
+    }
+
+    internal void ReserveCircularReferenceId(uint id) => (circularReferences ??= new()).Reserve(id);
 
     /// <summary>Creates state with the given depth limit. Zero means unlimited.</summary>
     public SerializeState(int maxDepth)
@@ -89,12 +128,12 @@ public struct SerializeState
     [EditorBrowsable(EditorBrowsableState.Never)]
     public bool TrackCircularReference(object value, out uint referenceId)
     {
-        var map = circularReferences ??= new Dictionary<object, uint>(ReferenceEqualityComparer.Instance);
+        var map = circularReferences ??= new();
         if (map.TryGetValue(value, out referenceId))
         {
             return true;
         }
-        referenceId = (uint)map.Count;
+        referenceId = map.AllocateId();
         map.Add(value, referenceId);
         return false;
     }

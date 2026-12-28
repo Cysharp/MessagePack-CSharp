@@ -4,6 +4,10 @@ namespace MessagePack;
 /// A union that preserves unrecognized cases when a message passes through an older reader.
 /// Its wire format is identical to <typeparamref name="T"/>'s. The default value represents nil.
 /// </summary>
+/// <remarks>
+/// Unknown cases cannot contain circular-reference back-references. Preserve the order of tracked
+/// objects and unknown cases from the same message, since captured definition IDs cannot be rewritten.
+/// </remarks>
 /// <typeparam name="T">A union root with a generated or reflection-based union formatter.</typeparam>
 public readonly struct OpenUnion<T>
 {

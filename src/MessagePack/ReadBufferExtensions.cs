@@ -662,8 +662,8 @@ public static class ReadBufferExtensions
         // In an unknown member or union case, a back-reference (ext 97) inside a captured value points at an
         // instance defined elsewhere in the payload it came from. Replayed into another serialization it would resolve
         // against that serialization's ids, to a different instance, silently when the types happen to agree, so the
-        // capture refuses it. (A definition envelope inside the packet is left alone: replayed, its id either stays
-        // unique or the reader throws on the duplicate, never a silent rebinding.)
+        // capture refuses it. Definition envelopes are indistinguishable from ordinary pairs. OpenUnion
+        // reserves possible ids for subsequent definitions on replay without changing the captured bytes.
         internal byte[] ReadRaw(bool rejectCircularReferences)
         {
             var span = buffer.GetUnreadSpan();

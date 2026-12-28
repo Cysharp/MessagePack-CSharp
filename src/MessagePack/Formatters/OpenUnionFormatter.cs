@@ -24,6 +24,7 @@ public sealed partial class OpenUnionFormatter<TWriteBuffer, TReadBuffer, T> : I
         }
 
         state.Enter();
+        OpenUnionReferences.ReserveIds(value.RawValue, ref state);
         buffer.WriteArrayHeader(2);
         buffer.WriteInt32(tag);
         buffer.WriteRaw(value.RawValue);
@@ -50,6 +51,32 @@ public sealed partial class OpenUnionFormatter<TWriteBuffer, TReadBuffer, T> : I
             ? new OpenUnion<T>(item)
             : new OpenUnion<T>(tag, buffer.ReadRaw(rejectCircularReferences: true));
         state.Exit();
+    }
+}
+
+internal static class OpenUnionReferences
+{
+    // Capture already validated exactly one value and rejected back-references. Walk the owned
+    // bytes without recursion or a schema. A tracked object is [uint id, array-or-map body].
+    // Reserve possible ids only; never interpret or rewrite the body, even for a matching pair.
+    internal static void ReserveIds(ReadOnlySpan<byte> raw, ref SerializeState state)
+    {
+        while (!raw.IsEmpty)
+        {
+            if (MessagePackPrimitives.TryReadToken(raw, out var payloadLength, out var children, out var header) != DecodeResult.Success
+                || payloadLength > raw.Length - header)
+            {
+                throw new MessagePackSerializationException("Invalid captured union payload.");
+            }
+            var code = raw[0];
+            raw = raw.Slice(header + (int)payloadLength);
+            if (children == 2 && MessagePackCode.ToMessagePackType(code) == MessagePackType.Array
+                && MessagePackPrimitives.TryReadUInt32(raw, out var id, out var width) == DecodeResult.Success
+                && width < raw.Length && MessagePackCode.ToMessagePackType(raw[width]) is MessagePackType.Array or MessagePackType.Map)
+            {
+                state.ReserveCircularReferenceId(id);
+            }
+        }
     }
 }
 

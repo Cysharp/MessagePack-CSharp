@@ -6,6 +6,66 @@ namespace MessagePack.Tests;
 public class OpenUnionTests
 {
     [Fact]
+    public void UnknownCase_LeavesTrackedSiblingsAndTheirBackReferencesIntact()
+    {
+        var first = new CircularNode { Value = 3 };
+        var last = new CircularNode { Value = 36 };
+        var source = new NewTrackedEnvelope
+        {
+            Before = first,
+            Item = new TrackedShape { Child = new CircularMapNode { Name = "nested" } },
+            After = last,
+            Again = last,
+        };
+        var original = V4.Serialize(source);
+        var relay = V4.Deserialize<OldTrackedEnvelope>(original);
+        Assert.True(relay.Item.IsUnknown);
+        Assert.Same(relay.After, relay.Again);
+        relay.After!.Value++;
+
+        var bytes = V4.Serialize(relay);
+        var secondRelay = V4.Deserialize<OldTrackedEnvelope>(bytes);
+        Assert.Equal(relay.Item.RawValue.ToArray(), secondRelay.Item.RawValue.ToArray());
+        Assert.Equal(bytes, V4.Serialize(secondRelay));
+        var back = V4.Deserialize<NewTrackedEnvelope>(bytes);
+        Assert.Equal(3, back.Before!.Value);
+        Assert.Equal("nested", Assert.IsType<TrackedShape>(back.Item).Child!.Name);
+        Assert.Equal(37, back.After!.Value);
+        Assert.Same(back.After, back.Again);
+    }
+
+    [Fact]
+    public void UnknownCase_CannotClaimTheIdOfTheFollowingDefinition()
+    {
+        var source = new NewTrackedEnvelope { Item = new TrackedShape(), After = new CircularNode { Value = 36 } };
+        var relay = V4.Deserialize<OldTrackedEnvelope>(V4.Serialize(source));
+        Assert.True(relay.Item.IsUnknown);
+        var back = V4.Deserialize<NewTrackedEnvelope>(V4.Serialize(relay));
+        Assert.IsType<TrackedShape>(back.Item);
+        Assert.Equal(36, back.After!.Value);
+    }
+
+    [Fact]
+    public void UnknownCase_ReservesNestedIdsFromAnEarlierRelay()
+    {
+        // An earlier relay used the upper half of the id space. The outer definition uses
+        // array16 and the nested map definition uses a different, sparse id.
+        byte[] payload = [
+            0xdc, 0, 2, 0xce, 0xff, 0xff, 0xff, 0xff,
+            0x91, 0x92, 0xce, 0x80, 0, 0, 0, 0x80,
+        ];
+        byte[] bytes = [0x92, 1, .. payload];
+        var item = V4.Deserialize<OpenUnion<IOldShape>>(bytes);
+        var sibling = new CircularNode { Value = 9 };
+        var forwarded = V4.Serialize(new OldTrackedEnvelope { Item = item, After = sibling, Again = sibling });
+        var back = V4.Deserialize<NewTrackedEnvelope>(forwarded);
+        Assert.NotNull(Assert.IsType<TrackedShape>(back.Item).Child);
+        Assert.Equal(9, back.After!.Value);
+        Assert.Same(back.After, back.Again);
+        Assert.Equal(payload, V4.Deserialize<OldTrackedEnvelope>(forwarded).Item.RawValue.ToArray());
+    }
+
+    [Fact]
     public void OlderReader_CanEditASiblingAndRelayANewerCase()
     {
         var bytes = V4.Serialize(new GenShapeHolder { Shape = new GenRectangle { Width = 7, Height = 4 }, Label = "before" });
@@ -130,4 +190,31 @@ public interface IOldShape { }
 public class OldCircle : IOldShape
 {
     [Key(0)] public double Radius { get; set; }
+}
+
+[MessagePackObject, UnionTag<TrackedShape>(1)]
+public interface ITrackedShape { }
+
+[MessagePackObject(AllowCircularReferences = true)]
+public class TrackedShape : ITrackedShape
+{
+    [Key(0)] public CircularMapNode? Child { get; set; }
+}
+
+[MessagePackObject]
+public class NewTrackedEnvelope
+{
+    [Key(0)] public CircularNode? Before { get; set; }
+    [Key(1)] public ITrackedShape? Item { get; set; }
+    [Key(2)] public CircularNode? After { get; set; }
+    [Key(3)] public CircularNode? Again { get; set; }
+}
+
+[MessagePackObject]
+public class OldTrackedEnvelope
+{
+    [Key(0)] public CircularNode? Before { get; set; }
+    [Key(1)] public OpenUnion<IOldShape> Item { get; set; }
+    [Key(2)] public CircularNode? After { get; set; }
+    [Key(3)] public CircularNode? Again { get; set; }
 }

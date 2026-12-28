@@ -562,6 +562,8 @@ For a known case, read `Item.Value` or assign `new OpenUnion<IUnionSample>(value
 
 Only unknown cases retain a tag and a copy of the raw payload. The serializer writes the tag as an integer and replays the payload byte for byte. As with unknown members, capture rejects circular-reference back-references because their IDs belong to the original message. The union formatter must support `IMessagePackUnionFormatter`. Rebuild assemblies containing generated unions with this version before wrapping them.
 
+When an unknown case contains an object definition from `AllowCircularReferences`, the relay leaves its ID intact and assigns fresh IDs to subsequent tracked objects. An ordinary pair can have the same shape as a definition, so the IDs of later objects can change even for such a pair. Keep the order of tracked objects and unknown cases when relaying. Moving cases ahead of or behind other definitions or combining cases from different messages can create duplicate IDs that the reader will reject.
+
 ## Unknown members
 
 Like the unknown fields of Protocol Buffers: a `[MessagePackObject]` type can declare one member of type `MessagePackUnknownMembers` (without `[Key]`). The members a newer writer added are kept there and written back on re-serialization, so a service running an older version does not drop the fields it does not know.
