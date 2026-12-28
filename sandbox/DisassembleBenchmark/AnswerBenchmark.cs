@@ -201,6 +201,18 @@ using System.Buffers;
 //                | ShapeShift.Protobuf 6213 | ShapeShift.Json 7867 | Json.NET 10601
 // Every row under 2% standard error. V4 deserialize is 12% under round 10's 970 (serialize level, 431 -> 436);
 // the order of the other rows is round 10's.
+//
+// MEASURED round 12 (Ryzen AI 9 HX 470, .NET 11.0.0, ShortRun x 6 iterations, --no-disasm; 2026-12-28): adds
+// LsMsgPack 2026.12.25.1 (three rows, see the fields). Only the V4, mpcs, Nerdbank and LsMsgPack rows were run,
+// three times, alternating with a tree that also carries the open pull requests of that day; medians, ns/op:
+//   Serialize:   LsMsgPack 427 (0.89x) | LsMsgPack arrays, no schema 405 | V4 480 | LsMsgPack default 506
+//                | Nerdbank 1058 | mpcs 1227
+//   Deserialize: V4 719 | LsMsgPack arrays, no schema 747 | LsMsgPack 763 (1.06x) | LsMsgPack default 813
+//                | mpcs 1837 | Nerdbank 1873
+// LsMsgPack writes the bytes of V4 (1658 B) faster than V4 in all six runs (0.81x to 0.92x) and reads them
+// slower (1.03x to 1.19x). Its own formats are 1690 B (arrays, no schema) and 2213 B (default, the schema in
+// front). Allocation is the payload and the graph for every row. On the other tree V4 measured 461 / 696.
+// Where the difference in writing comes from: AnswerWriteSplitBenchmark (the text, not the numbers).
 [GroupBenchmarksBy(BenchmarkLogicalGroupRule.ByCategory)]
 [CategoriesColumn]
 public class AnswerBenchmark
@@ -224,6 +236,9 @@ public class AnswerBenchmark
     byte[] ssJsonPayload = default!;
     byte[] ssProtobufPayload = default!;
     byte[] bcsPayload = default!;
+    byte[] lsPayload = default!;
+    byte[] lsArraysPayload = default!;
+    byte[] lsDefaultPayload = default!;
     AnswerProto.Answer protoAnswer = default!; // Google.Protobuf serializes only its generated types (see answer.proto)
     // BcsSharp serializes only its own Option<T>-shaped twin: BCS has no null (see AnswerBcs.cs)
     AnswerBcs answerBcs = default!;
@@ -243,6 +258,31 @@ public class AnswerBenchmark
     // 5 on Answer, 1 per Comment), Guid/decimal/DateTimeOffset/BitArray do not appear
     static readonly MessagePack.MessagePackSerializerOptions dno =
         MessagePack.MessagePackSerializerOptions.DotNetOptimized;
+    // LsMsgPack reads no attributes of the model: an object is an array of its members in declaration order,
+    // which is the order of the keys here. Three setups, named as in its own comparison:
+    // - the MessagePackCSharp preset as arrays: the bytes of the oracle (asserted in Setup), so this row does
+    //   the same work as V4;
+    // - "arrays, no schema": its own values (DateTime as its extension type 6, a member that holds the default
+    //   of its type as nil), no schema in front;
+    // - the default options: the indexed schema (type and member names) in front of the body.
+    // Its writers and readers are compiled once a type has been used 1000 times, which the warm-up covers.
+    readonly LsMsgPack.LsMsgPackSerializer ls = new(LsMsgPackCompatibleArrays());
+    readonly LsMsgPack.LsMsgPackSerializer lsArrays = new(new LsMsgPack.LsMsgPackOptions
+    {
+        UseIndexedSchema = false,
+        ObjectLayout = LsMsgPack.ObjectLayout.Array,
+        PropertyOrder = LsMsgPack.PropertyOrder.Declaration,
+    });
+    readonly LsMsgPack.LsMsgPackSerializer lsDefault = new(new LsMsgPack.LsMsgPackOptions());
+
+    static LsMsgPack.LsMsgPackOptions LsMsgPackCompatibleArrays()
+    {
+        var options = LsMsgPack.LsMsgPackPresets.MessagePackCSharp();
+        options.ObjectLayout = LsMsgPack.ObjectLayout.Array;
+        options.PropertyOrder = LsMsgPack.PropertyOrder.Declaration;
+        return options;
+    }
+
     // Orleans.Serialization standalone: the Serializer comes out of a minimal DI container
     readonly Orleans.Serialization.Serializer orleans =
         new ServiceCollection().AddSerializer().BuildServiceProvider().GetRequiredService<Orleans.Serialization.Serializer>();
@@ -268,6 +308,11 @@ public class AnswerBenchmark
         ssProtobufPayload = SerializeShapeShiftProtobuf();
         answerBcs = AnswerBcsMap.ToBcs(answer);
         bcsPayload = SerializeBcsSharp();
+        lsPayload = SerializeLsMsgPack();
+        lsArraysPayload = SerializeLsMsgPackArraysNoSchema();
+        lsDefaultPayload = SerializeLsMsgPackDefault();
+        // the like-for-like claim of the first LsMsgPack row: the bytes of the oracle, not just a round trip
+        if (!lsPayload.AsSpan().SequenceEqual(mpcsPayload)) throw new InvalidOperationException($"verify failed: LsMsgPack preset bytes ({lsPayload.Length}) != MessagePack-CSharp oracle ({mpcsPayload.Length})");
         // the wire-form claim in the row name must hold: array16(24), not a map header
         if (ssMsgPackPayload is not [0xdc, 0x00, 0x18, ..]) throw new InvalidOperationException("verify failed: ShapeShift positional contract did not produce array16(24)");
 
@@ -297,6 +342,9 @@ public class AnswerBenchmark
         VerifyRoundtrip(DeserializeShapeShiftJson(), "ShapeShift.Json");
         VerifyRoundtrip(DeserializeShapeShiftProtobuf(), "ShapeShift.Protobuf");
         VerifyRoundtrip(AnswerBcsMap.ToPoco(DeserializeBcsSharp()), "BcsSharp");
+        VerifyRoundtrip(DeserializeLsMsgPack(), "LsMsgPack");
+        VerifyRoundtrip(DeserializeLsMsgPackArraysNoSchema(), "LsMsgPack arrays, no schema");
+        VerifyRoundtrip(DeserializeLsMsgPackDefault(), "LsMsgPack default");
     }
 
     void VerifyRoundtrip(Answer back, string label)
@@ -367,6 +415,16 @@ public class AnswerBenchmark
     [BenchmarkCategory("Serialize"), Benchmark]
     public byte[] SerializeBcsSharp() => BcsSharp.Core.BcsSerializer.Serialize(answerBcs);
 
+    // the bytes of V4 (see the fields)
+    [BenchmarkCategory("Serialize"), Benchmark]
+    public byte[] SerializeLsMsgPack() => ls.Serialize(answer);
+
+    [BenchmarkCategory("Serialize"), Benchmark]
+    public byte[] SerializeLsMsgPackArraysNoSchema() => lsArrays.Serialize(answer);
+
+    [BenchmarkCategory("Serialize"), Benchmark]
+    public byte[] SerializeLsMsgPackDefault() => lsDefault.Serialize(answer);
+
     [BenchmarkCategory("Deserialize"), Benchmark(Baseline = true)]
     public Answer DeserializeV4() => MessagePack.MessagePackSerializer.Deserialize<Answer>(v4Payload)!;
 
@@ -411,6 +469,15 @@ public class AnswerBenchmark
 
     [BenchmarkCategory("Deserialize"), Benchmark]
     public AnswerBcs DeserializeBcsSharp() => BcsSharp.Core.BcsSerializer.Deserialize<AnswerBcs>(bcsPayload);
+
+    [BenchmarkCategory("Deserialize"), Benchmark]
+    public Answer DeserializeLsMsgPack() => ls.Deserialize<Answer>(lsPayload);
+
+    [BenchmarkCategory("Deserialize"), Benchmark]
+    public Answer DeserializeLsMsgPackArraysNoSchema() => lsArrays.Deserialize<Answer>(lsArraysPayload);
+
+    [BenchmarkCategory("Deserialize"), Benchmark]
+    public Answer DeserializeLsMsgPackDefault() => lsDefault.Deserialize<Answer>(lsDefaultPayload);
 
     internal static Answer CreateAnswer()
     {
