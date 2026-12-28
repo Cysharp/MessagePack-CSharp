@@ -8,7 +8,13 @@ namespace MessagePack;
 /// </summary>
 public static partial class MessagePackSerializer
 {
-    const int SerializeScratchSize = 1024;
+    // The stack span a message is staged in before the pool is asked. A message leaves it when a reservation does
+    // not fit what is left, and a string reserves three bytes a char: a message of 1658 bytes with a string of 437
+    // chars in it needs 1984. Leaving costs two rents and two returns of ArrayPool.Shared and a second segment to
+    // copy, 20 to 30 ns: a tenth of the time of a message of 1 to 3 KB (SerializeScratchBenchmark). The size itself
+    // costs a small message nothing, measured the same from 1024 to 16384. It is not larger than this because
+    // every entry has such a span in its frame, and the byte[] entry with a MessageProcessor has two.
+    const int SerializeScratchSize = 4096;
 
     /// <summary>Serializes <paramref name="value"/> and returns the MessagePack bytes as a new array.</summary>
     [RequiresDynamicCode(MessagePackFormatterFactory.RequiresDynamicCodeMessage)]

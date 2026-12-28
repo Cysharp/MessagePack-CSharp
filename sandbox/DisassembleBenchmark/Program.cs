@@ -131,6 +131,16 @@ if (args.Contains("--scanner-check"))
     return 0;
 }
 
+// prints the smallest scratch span each payload of SerializeScratchBenchmark is written in without leaving it
+if (args.Contains("--scratch-spills"))
+{
+    ScratchVariants.PrintSmallestScratch("Small", ScratchPayloads.Strings(8));
+    ScratchVariants.PrintSmallestScratch("Answer", AnswerBenchmark.CreateAnswer());
+    ScratchVariants.PrintSmallestScratch("Mid", ScratchPayloads.Strings(440));
+    ScratchVariants.PrintSmallestScratch("Large", Enumerable.Range(0, 20).Select(static _ => AnswerBenchmark.CreateAnswer()).ToArray());
+    return 0;
+}
+
 // prints the wire size of each serializer's AnswerBenchmark payload (for reports)
 if (args.Contains("--answer-sizes"))
 {
