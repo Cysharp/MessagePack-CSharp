@@ -154,10 +154,16 @@ public static partial class MessagePackPrimitives
         if (BitConverter.IsLittleEndian && value != null && value.Length < ShortAsciiChars)
         {
             nint length = value.Length;
+            // An empty span has no first character to read, even when backed by a string.
+            if (length == 0)
+            {
+                destination = MessagePackCode.MinFixStr;
+                return 1;
+            }
+
             ref var chars = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(value.AsSpan()));
             // A string that begins with a char that is not ASCII (text of another script) leaves here, before the
-            // branch on its length: lengths that vary would otherwise cost it a misprediction for nothing. An empty
-            // string passes: the char at its start is the terminator.
+            // split at four chars: lengths that vary would otherwise cost it a misprediction for nothing.
             if (chars >= 0x80)
             {
                 return UnsafeWriteLongString(ref destination, value);
@@ -176,11 +182,6 @@ public static partial class MessagePackPrimitives
                     Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, length - 3), (uint)(last | (last >> 16)));
                     return (int)length + 1;
                 }
-            }
-            else if (length == 0)
-            {
-                destination = MessagePackCode.MinFixStr;
-                return 1;
             }
             else
             {

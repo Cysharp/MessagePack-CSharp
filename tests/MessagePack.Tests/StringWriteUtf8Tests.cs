@@ -17,6 +17,24 @@ public class StringWriteUtf8Tests
     const int Margin = 64;
 
     [Fact]
+    public void EmptyString_WritesOnlyTheFixStrHeader()
+    {
+        // Exercise both the exact-size fallback and the fast path, checking even the unused reservation.
+        int reserved = MessagePackPrimitives.GetMaxStringByteCount(string.Empty);
+        var memory = new byte[reserved + 2];
+        for (int capacity = 0; capacity <= reserved; capacity++)
+        {
+            Array.Fill(memory, Guard);
+            bool success = MessagePackPrimitives.TryWriteString(memory.AsSpan(1, capacity), string.Empty, out int written);
+            Assert.Equal(capacity > 0, success);
+            Assert.Equal(capacity > 0 ? 1 : 0, written);
+            Assert.Equal(Guard, memory[0]);
+            Assert.Equal(capacity > 0 ? (byte)0xa0 : Guard, memory[1]);
+            Assert.True(memory.AsSpan(2).IndexOfAnyExcept(Guard) < 0);
+        }
+    }
+
+    [Fact]
     public void EveryLength_EveryShape()
     {
         (string Name, Func<int, char> At)[] shapes =
