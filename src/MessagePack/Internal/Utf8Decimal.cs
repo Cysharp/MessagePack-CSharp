@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using MessagePack.Formatters;
 
 namespace MessagePack.Internal;
 
@@ -58,19 +59,22 @@ internal static class Utf8Decimal
     /// <returns>The number of bytes written, or 0 when the value is left to the BCL (a mantissa over 64 bits).</returns>
     internal static int TryFormat(in decimal value, Span<byte> destination)
     {
-        if (!LayoutKnown || destination.Length < MaxLength)
+        if (!LayoutKnown)
         {
+            DecimalCodec.GetValidatedScale(decimal.GetBits(value)[3]);
             return 0;
         }
 
+        // A decimal from raw memory may have bypassed its constructor. Validate the exact scale
+        // used for FormatLong's unchecked copies before writing or handing the value to the BCL.
         ref var bits = ref Unsafe.As<decimal, Bits>(ref Unsafe.AsRef(in value));
-        if (bits.High != 0)
+        var flags = bits.Flags;
+        var scale = DecimalCodec.GetValidatedScale(flags);
+        if (bits.High != 0 || destination.Length < MaxLength)
         {
             return 0;
         }
-        var flags = bits.Flags;
         var mantissa = bits.Low;
-        var scale = (flags >> 16) & 0xFF;
         // a negative zero is written without its sign ("0.00"), like decimal.ToString.
         // Arithmetic (the top bit of the flags, and of m | -m: set for every m but 0), so signs in any order cost no branch
         var sign = (int)(((uint)flags & (uint)((mantissa | (0 - mantissa)) >> 32)) >> 31);

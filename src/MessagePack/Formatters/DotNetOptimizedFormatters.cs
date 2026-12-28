@@ -71,9 +71,6 @@ public sealed partial class DotNetOptimizedGuidFormatter<TWriteBuffer, TReadBuff
 /// </summary>
 public sealed partial class DotNetOptimizedDecimalFormatter<TWriteBuffer, TReadBuffer> : IMessagePackFormatter<TWriteBuffer, TReadBuffer, decimal>
 {
-    // flags layout: bits 16-23 scale (0..28), bit 31 sign; everything else must be zero
-    const int InvalidFlagsMask = 0x7F00FFFF;
-
     public void Initialize(MessagePackFormatterResolver resolver)
     {
     }
@@ -120,11 +117,7 @@ public sealed partial class DotNetOptimizedDecimalFormatter<TWriteBuffer, TReadB
         var hi = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(4));
         var lo = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(8));
         var mid = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(12));
-        var scale = (flags >> 16) & 0xFF;
-        if ((flags & InvalidFlagsMask) != 0 || scale > 28)
-        {
-            throw new MessagePackSerializationException("Invalid decimal flag bits.");
-        }
+        var scale = DecimalCodec.GetValidatedScale(flags);
         value = new decimal(lo, mid, hi, flags < 0, (byte)scale);
         buffer.Advance(16);
     }

@@ -46,10 +46,21 @@ public sealed partial class DecimalFormatter<TWriteBuffer, TReadBuffer> : IMessa
     }
 }
 
-// str-form decimal reader shared by the default formatter and the DotNetOptimized
-// reader's default-form fallback (migration: readers upgrade before writers flip)
+// Shared by the default decimal formatter and the DotNetOptimized reader.
 internal static class DecimalCodec
 {
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int GetValidatedScale(int flags)
+    {
+        // Bits 16-23 hold the scale and bit 31 holds the sign. All other bits must be zero.
+        var scale = (flags >> 16) & 0xFF;
+        if ((flags & 0x7F00FFFF) != 0 || scale > 28)
+        {
+            throw new MessagePackSerializationException("Invalid decimal flag bits.");
+        }
+        return scale;
+    }
+
     internal static decimal ReadString<TReadBuffer>(ref TReadBuffer buffer)
         where TReadBuffer : struct, IReadBuffer
 #if NET9_0_OR_GREATER

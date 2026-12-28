@@ -1,4 +1,5 @@
 using System.Buffers.Text;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace MessagePack.Tests;
@@ -95,6 +96,28 @@ public class DecimalTextTests
 
     static decimal Make(ulong low, uint high, bool negative, int scale) =>
         new decimal(unchecked((int)low), unchecked((int)(low >> 32)), unchecked((int)high), negative, (byte)scale);
+
+    [Theory]
+    [InlineData(29 << 16)] // one past the maximum scale
+    [InlineData(1)] // reserved low bit
+    [InlineData(1 << 24)] // reserved high bit
+    public void Format_RejectsInvalidFlagsBeforeFormattingOrFallingBack(int flags)
+    {
+        foreach (var high in new uint[] { 0, 1 })
+        {
+            // Both the fast path and the 96-bit fallback must accept scale 28.
+            var values = new[] { Make(3, high, false, 28) };
+            AssertFormat(values[0]);
+
+            // Simulate a value supplied by interop. Find the flags word without assuming its offset.
+            var words = MemoryMarshal.Cast<decimal, int>(values.AsSpan());
+            var index = words.IndexOf(28 << 16);
+            Assert.True(index >= 0);
+            words[index] = flags;
+            Assert.Equal(flags, decimal.GetBits(values[0])[3]);
+            Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.Serialize(values[0]));
+        }
+    }
 
     [Fact]
     public void Format_EdgesOfEveryDigitCount_AtEveryScale()
