@@ -40,6 +40,8 @@
     <!-- MessagePackWriter / MessagePackReader over the Compatible buffers of the netstandard2.1 core -->
     <Compile Include="..\MessagePack.Tests\MessagePackWriterTests.cs" Link="MessagePackWriterTests.cs" />
     <Compile Include="..\MessagePack.Tests\MessagePackReaderTests.cs" Link="MessagePackReaderTests.cs" />
+    <!-- decimal as str against the BCL, on the netstandard2.1 asset (its bit operations are the polyfills) -->
+    <Compile Include="..\MessagePack.Tests\DecimalTextTests.cs" Link="DecimalTextTests.cs" />
   </ItemGroup>
 
 </Project>

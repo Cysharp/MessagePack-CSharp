@@ -3,6 +3,7 @@ using System.Buffers.Text;
 using System.Collections;
 using System.Globalization;
 using System.Text;
+using MessagePack.Internal;
 
 namespace MessagePack.Formatters;
 
@@ -24,7 +25,10 @@ public sealed partial class DecimalFormatter<TWriteBuffer, TReadBuffer> : IMessa
         // invariant decimal is at most 31 utf8 bytes (sign + 29 digits + point)
         // always fixstr, so the 1-byte header is known upfront and the digits are formatted straight into the buffer window.
         var span = buffer.GetSpan(1 + MessagePackRange.MaxFixStringLength);
-        if (Utf8Formatter.TryFormat(value, span.Slice(1, MessagePackRange.MaxFixStringLength), out var written))
+        var text = span.Slice(1, MessagePackRange.MaxFixStringLength);
+        // a mantissa of 64 bits (prices, quantities) skips the BCL formatter: same bytes, see Utf8Decimal
+        var written = Utf8Decimal.TryFormat(value, text);
+        if (written != 0 || Utf8Formatter.TryFormat(value, text, out written))
         {
             span[0] = (byte)(MessagePackCode.MinFixStr | written);
             buffer.Advance(1 + written);
@@ -42,10 +46,21 @@ public sealed partial class DecimalFormatter<TWriteBuffer, TReadBuffer> : IMessa
     }
 }
 
-// str-form decimal reader shared by the default formatter and the DotNetOptimized
-// reader's default-form fallback (migration: readers upgrade before writers flip)
+// Shared by the default decimal formatter and the DotNetOptimized reader.
 internal static class DecimalCodec
 {
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int GetValidatedScale(int flags)
+    {
+        // Bits 16-23 hold the scale and bit 31 holds the sign. All other bits must be zero.
+        var scale = (flags >> 16) & 0xFF;
+        if ((flags & 0x7F00FFFF) != 0 || scale > 28)
+        {
+            throw new MessagePackSerializationException("Invalid decimal flag bits.");
+        }
+        return scale;
+    }
+
     internal static decimal ReadString<TReadBuffer>(ref TReadBuffer buffer)
         where TReadBuffer : struct, IReadBuffer
 #if NET9_0_OR_GREATER
@@ -57,7 +72,9 @@ internal static class DecimalCodec
         {
             throw new MessagePackSerializationException("Truncated MessagePack data reading decimal.");
         }
-        if (!Utf8Parser.TryParse(payload.Slice(0, byteCount), out decimal result, out var consumed) || consumed != byteCount)
+        // the text DecimalFormatter writes for a mantissa of 64 bits skips the BCL parser: same value, see Utf8Decimal
+        if (!Utf8Decimal.TryParse(payload, byteCount, out var result) &&
+            (!Utf8Parser.TryParse(payload.Slice(0, byteCount), out result, out var consumed) || consumed != byteCount))
         {
             throw new MessagePackSerializationException("Can't parse to decimal, input string was not in a correct format.");
         }

@@ -468,6 +468,20 @@ if (args.Contains("--jit-mapshape") || args.Contains("--jit-mapshape-chain") || 
     return 0;
 }
 
+// JitDisasm hot-loop for the decimal text conversion (InvoiceBenchmark's micro rows)
+//   $env:DOTNET_JitDisasm = "*Utf8Decimal:*"; dotnet run -c Release -- --jit-decimal
+if (args.Contains("--jit-decimal"))
+{
+    var b = new InvoiceBenchmark();
+    b.Setup();
+    for (int i = 0; i < 1_000; i++)
+    {
+        b.DecimalText_Format_Fast();
+        b.DecimalText_Parse_Fast();
+    }
+    return 0;
+}
+
 // same JitDisasm hot-loop for the NestedFormatterDispatchBenchmark nested-dispatch variants
 if (args.Contains("--jit-nesteddispatch"))
 {

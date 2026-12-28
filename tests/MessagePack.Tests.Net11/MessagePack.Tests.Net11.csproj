@@ -32,6 +32,8 @@
     <Compile Include="..\MessagePack.Tests\ZstandardFrameTests.cs" Link="ZstandardFrameTests.cs" />
     <!-- the serializer's side of a processor's boundary walk, which ZstandardFrameTests drives itself -->
     <Compile Include="..\MessagePack.Tests\BoundaryWalkTestExtensions.cs" Link="BoundaryWalkTestExtensions.cs" />
+    <!-- decimal as str against the BCL of this runtime -->
+    <Compile Include="..\MessagePack.Tests\DecimalTextTests.cs" Link="DecimalTextTests.cs" />
   </ItemGroup>
 
 </Project>

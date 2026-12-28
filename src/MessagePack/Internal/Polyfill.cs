@@ -200,6 +200,9 @@ namespace System.Numerics
 
         public static int LeadingZeroCount(ulong value) =>
             (value >> 32) == 0 ? 32 + LeadingZeroCount((uint)value) : LeadingZeroCount((uint)(value >> 32));
+
+        // the lowest set bit alone, then its position
+        public static int TrailingZeroCount(ulong value) => value == 0 ? 64 : 63 - LeadingZeroCount(value & (0 - value));
     }
 }
 
