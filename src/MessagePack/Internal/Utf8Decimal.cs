@@ -21,8 +21,14 @@ internal static class Utf8Decimal
     const ulong AsciiZeros = 0x3030303030303030;
 
     // decimal in memory: flags (bit 31 the sign, bits 16-23 the scale), the high 32 bits, the low 64 bits of the mantissa.
-    // CoreLib declares exactly these fields; .NET Framework and Mono declare the low half as two ints (lo, mid), which
-    // are the same bytes on a little-endian machine. Not a documented contract, so it is verified once per process.
+    // CoreLib declares the low half as one ulong; .NET Framework and Mono declare it as two ints (lo, mid), which are
+    // the same bytes on a little-endian machine. Not a documented contract, so it is verified once per process.
+    //
+    // The value is read in place (TryFormat takes it by reference), with the field widths of CoreLib, so that a load
+    // is never wider than the store that wrote those bytes. Taking the address of a by-value decimal instead makes
+    // the JIT of .NET 10 copy it first: 16 bytes loaded right after stores of 4, 4 and 8, which the store buffer
+    // cannot forward. That stall cost about 8 ns a value inside a generated formatter, more than the conversion
+    // itself (.NET 11 does not emit the copy). Splitting Low into two 32-bit loads costs 1 ns on .NET 11.
     [StructLayout(LayoutKind.Sequential)]
     struct Bits
     {
@@ -47,26 +53,27 @@ internal static class Utf8Decimal
     /// <summary>
     /// Writes the invariant text of <paramref name="value"/>, the bytes <c>Utf8Formatter.TryFormat</c> writes.
     /// </summary>
-    /// <param name="value">The value to write.</param>
+    /// <param name="value">The value to write, read where it is (see <see cref="Bits"/>).</param>
     /// <param name="destination">At least <see cref="MaxLength"/> bytes; the bytes past the returned length are scratch.</param>
     /// <returns>The number of bytes written, or 0 when the value is left to the BCL (a mantissa over 64 bits).</returns>
-    internal static int TryFormat(decimal value, Span<byte> destination)
+    internal static int TryFormat(in decimal value, Span<byte> destination)
     {
         if (!LayoutKnown || destination.Length < MaxLength)
         {
             return 0;
         }
 
-        ref var bits = ref Unsafe.As<decimal, Bits>(ref value);
+        ref var bits = ref Unsafe.As<decimal, Bits>(ref Unsafe.AsRef(in value));
         if (bits.High != 0)
         {
             return 0;
         }
+        var flags = bits.Flags;
         var mantissa = bits.Low;
-        var scale = (bits.Flags >> 16) & 0xFF;
+        var scale = (flags >> 16) & 0xFF;
         // a negative zero is written without its sign ("0.00"), like decimal.ToString.
         // Arithmetic (the top bit of the flags, and of m | -m: set for every m but 0), so signs in any order cost no branch
-        var sign = (int)(((uint)bits.Flags & (uint)((mantissa | (0 - mantissa)) >> 32)) >> 31);
+        var sign = (int)(((uint)flags & (uint)((mantissa | (0 - mantissa)) >> 32)) >> 31);
 
         ref var start = ref MemoryMarshal.GetReference(destination);
         start = (byte)'-';
