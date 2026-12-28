@@ -17,6 +17,8 @@ static class AnnotationSyntax
     public const string KeyAttributeName = "MessagePack.KeyAttribute";
     public const string IgnoreMemberAttributeName = "MessagePack.IgnoreMemberAttribute";
     public const string UnionTagAttributeName = "MessagePack.UnionTagAttribute";
+    const string ReservedKeyAttributeName = "MessagePack.ReservedKeyAttribute";
+    const string ReservedUnionTagAttributeName = "MessagePack.ReservedUnionTagAttribute";
 
     public static bool HasAttribute(ISymbol symbol, string fullName)
     {
@@ -44,15 +46,45 @@ static class AnnotationSyntax
         editor.AddAttribute(declaration, Attribute(editor.Generator, "MessagePackObject").WithAdditionalAnnotations(Simplifier.Annotation));
     }
 
+    // The whole edit of the [Key] fixes, or null where TryAddKeyAttributes refuses it.
+    public static async Task<Document?> AddKeyAttributesAsync(Document document, TypeDeclarationSyntax declaration, bool withMessagePackObject, CancellationToken cancellationToken)
+    {
+        var editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
+        if (withMessagePackObject)
+        {
+            AddMessagePackObject(editor, declaration);
+        }
+        return TryAddKeyAttributes(editor, declaration) ? editor.GetChangedDocument() : null;
+    }
+
+    // Whether TryAddKeyAttributes can refuse the type for a reserved name. A fix is registered each time the editor
+    // asks what is available, so the edit is only tried at that point for such a type, and computed on application
+    // for every other. (Running out of int keys refuses too, and is left to the application: it takes 65536 of them.)
+    public static bool MayRefuseKeys(INamedTypeSymbol? type) => ReadKeys(type) is { StringKeys: true, ReservedNames.Count: > 0 };
+
     // annotates every unannotated serialized member of this declaration with [Key(n)],
     // numbering properties first then fields (the generator's wire order)
-    // and continuing after the highest key already present anywhere in the type's hierarchy
-    public static void AddKeyAttributes(DocumentEditor editor, SemanticModel semanticModel, TypeDeclarationSyntax declaration)
+    // and continuing after the highest active key anywhere in the type's hierarchy, skipping reservations.
+    // Discard the whole edit if a name is reserved: only the author can pick a new wire name.
+    static bool TryAddKeyAttributes(DocumentEditor editor, TypeDeclarationSyntax declaration)
     {
+        var semanticModel = editor.SemanticModel;
         var type = semanticModel.GetDeclaredSymbol(declaration);
-        var nextKey = type is null ? 0 : MaxExistingKey(type) + 1;
-        // a type already keyed by strings stays a map: an int key next to a string key is MsgPack002
-        var stringKeys = type is not null && HasStringKey(type);
+        var (maxKey, stringKeys, reservedKeys, reservedNames) = ReadKeys(type);
+
+        SyntaxNode? NextKey(string name)
+        {
+            if (stringKeys)
+            {
+                return reservedNames.Contains(name) ? null : editor.Generator.LiteralExpression(name);
+            }
+            if (NextNumber(maxKey, reservedKeys, ushort.MaxValue) is not int key) // ObjectParser.MaxIntKeyValue
+            {
+                return null;
+            }
+            maxKey = key;
+            return editor.Generator.LiteralExpression(key);
+        }
 
         // a positional record's parameters are its first serialized members (the generator numbers them before the body);
         // [property: Key(n)] targets the synthesized property
@@ -68,10 +100,13 @@ static class AnnotationSyntax
                 {
                     continue;
                 }
-                var attribute = (AttributeListSyntax)Attribute(editor.Generator, "Key", stringKeys ? editor.Generator.LiteralExpression(property.Name) : editor.Generator.LiteralExpression(nextKey));
+                if (NextKey(property.Name) is not { } key)
+                {
+                    return false;
+                }
+                var attribute = (AttributeListSyntax)Attribute(editor.Generator, "Key", key);
                 attribute = attribute.WithTarget(SyntaxFactory.AttributeTargetSpecifier(SyntaxFactory.Token(SyntaxKind.PropertyKeyword)));
                 editor.AddAttribute(parameter, attribute.WithAdditionalAnnotations(Simplifier.Annotation));
-                nextKey++;
             }
         }
 
@@ -99,22 +134,27 @@ static class AnnotationSyntax
                         .WithDeclaration(multiple.Declaration.WithVariables(SyntaxFactory.SingletonSeparatedList(variable.WithoutTrivia())))
                         .WithLeadingTrivia(multiple.GetLeadingTrivia())
                         .WithTrailingTrivia(multiple.GetTrailingTrivia());
-                    var key = stringKeys ? editor.Generator.LiteralExpression(variable.Identifier.ValueText) : editor.Generator.LiteralExpression(nextKey);
+                    if (NextKey(variable.Identifier.ValueText) is not { } key)
+                    {
+                        return false;
+                    }
                     replacements.Add(editor.Generator.AddAttributes(single, Attribute(editor.Generator, "Key", key).WithAdditionalAnnotations(Simplifier.Annotation)));
-                    nextKey++;
                 }
                 editor.InsertAfter(multiple, replacements.Skip(1));
                 editor.ReplaceNode(multiple, replacements[0]);
                 continue;
             }
-            editor.AddAttribute(member, Attribute(editor.Generator, "Key", stringKeys ? editor.Generator.LiteralExpression(symbol.Name) : editor.Generator.LiteralExpression(nextKey)).WithAdditionalAnnotations(Simplifier.Annotation));
-            nextKey++;
+            if (NextKey(symbol.Name) is not { } memberKey)
+            {
+                return false;
+            }
+            editor.AddAttribute(member, Attribute(editor.Generator, "Key", memberKey).WithAdditionalAnnotations(Simplifier.Annotation));
         }
+        return true;
     }
 
-    public static void AddUnionTag(DocumentEditor editor, TypeDeclarationSyntax rootDeclaration, INamedTypeSymbol root, INamedTypeSymbol caseType)
+    public static void AddUnionTag(DocumentEditor editor, TypeDeclarationSyntax rootDeclaration, INamedTypeSymbol caseType, int nextTag)
     {
-        var nextTag = MaxExistingTag(root) + 1;
         var attribute = Attribute(
             editor.Generator,
             "UnionTag",
@@ -150,24 +190,43 @@ static class AnnotationSyntax
         (symbol is IPropertySymbol property ? property.Type : symbol is IFieldSymbol field ? field.Type : null)
             ?.WithNullableAnnotation(NullableAnnotation.None).ToDisplayString() == "MessagePack.MessagePackUnknownMembers";
 
-    static bool HasStringKey(INamedTypeSymbol type)
+    static (int MaxKey, bool StringKeys, HashSet<int> ReservedKeys, HashSet<string> ReservedNames) ReadKeys(INamedTypeSymbol? type)
     {
+        var max = -1;
+        var stringKeys = false;
+        var reservedKeys = new HashSet<int>();
+        var reservedNames = new HashSet<string>(StringComparer.Ordinal);
         for (var current = type; current is not null; current = current.BaseType)
         {
+            foreach (var attribute in current.GetAttributes())
+            {
+                if (attribute.AttributeClass?.ToDisplayString() == ReservedKeyAttributeName && attribute.ConstructorArguments.Length == 1)
+                {
+                    switch (attribute.ConstructorArguments[0].Value)
+                    {
+                        case int key: reservedKeys.Add(key); break;
+                        case string name: reservedNames.Add(name); break;
+                    }
+                }
+            }
             foreach (var member in current.GetMembers())
             {
                 foreach (var attribute in member.GetAttributes())
                 {
                     if (IsKeyAttribute(attribute.AttributeClass)
                         && attribute.ConstructorArguments.Length >= 1 // a derived attribute may take more (the generator reads the first)
-                        && attribute.ConstructorArguments[0].Value is string)
+                        && attribute.ConstructorArguments[0].Kind != TypedConstantKind.Array)
                     {
-                        return true;
+                        switch (attribute.ConstructorArguments[0].Value)
+                        {
+                            case int key: max = Math.Max(max, key); break;
+                            case string: stringKeys = true; break;
+                        }
                     }
                 }
             }
         }
-        return false;
+        return (max, stringKeys, reservedKeys, reservedNames);
     }
 
     // [Key] or an attribute derived from it ([MyKey(3)] keys a member the same way, and numbers after it)
@@ -195,33 +254,32 @@ static class AnnotationSyntax
         return false;
     }
 
-    static int MaxExistingKey(INamedTypeSymbol type)
+    static int? NextNumber(int max, HashSet<int> reserved, int limit)
     {
-        var max = -1;
-        for (var current = type; current is not null; current = current.BaseType)
+        while (max < limit)
         {
-            foreach (var member in current.GetMembers())
+            max++;
+            if (!reserved.Contains(max))
             {
-                foreach (var attribute in member.GetAttributes())
-                {
-                    if (IsKeyAttribute(attribute.AttributeClass)
-                        && attribute.ConstructorArguments.Length >= 1
-                        && attribute.ConstructorArguments[0].Value is int key
-                        && key > max)
-                    {
-                        max = key;
-                    }
-                }
+                return max;
             }
         }
-        return max;
+        return null;
     }
 
-    static int MaxExistingTag(INamedTypeSymbol root)
+    public static int? NextUnionTag(INamedTypeSymbol root)
     {
         var max = -1;
+        var reserved = new HashSet<int>();
         foreach (var attribute in root.GetAttributes())
         {
+            if (attribute.AttributeClass?.ToDisplayString() == ReservedUnionTagAttributeName
+                && attribute.ConstructorArguments.Length == 1
+                && attribute.ConstructorArguments[0].Value is int retired)
+            {
+                reserved.Add(retired);
+                continue;
+            }
             var isUnionTag = false;
             for (var attributeType = attribute.AttributeClass; attributeType is not null; attributeType = attributeType.BaseType)
             {
@@ -240,6 +298,6 @@ static class AnnotationSyntax
                 max = tag;
             }
         }
-        return max;
+        return NextNumber(max, reserved, int.MaxValue);
     }
 }

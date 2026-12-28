@@ -10,8 +10,8 @@ namespace MessagePack.CodeFixes;
 
 /// <summary>
 /// MsgPack001 (a public member of a [MessagePackObject] type needs [Key] or [IgnoreMember]): one whole-type action
-/// numbers every unannotated member, properties then fields, continuing after the highest key already present,
-/// v3's flagship fix.
+/// numbers every unannotated member, properties then fields, continuing after the highest active key and
+/// skipping reserved keys.
 /// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(AddKeyAttributesCodeFixProvider))]
 [Shared]
@@ -30,18 +30,18 @@ public sealed class AddKeyAttributesCodeFixProvider : CodeFixProvider
             return;
         }
 
+        // the edit is computed when the fix is applied; it is tried here only for a type whose reservations can refuse it
+        var semanticModel = await context.Document.GetSemanticModelAsync(context.CancellationToken).ConfigureAwait(false);
+        if (AnnotationSyntax.MayRefuseKeys(semanticModel?.GetDeclaredSymbol(declaration, context.CancellationToken) as INamedTypeSymbol)
+            && await AnnotationSyntax.AddKeyAttributesAsync(context.Document, declaration, withMessagePackObject: false, context.CancellationToken).ConfigureAwait(false) is null)
+        {
+            return;
+        }
         context.RegisterCodeFix(
             CodeAction.Create(
                 $"Add [Key] attributes to '{declaration.Identifier.ValueText}'",
-                cancellationToken => AddKeysAsync(context.Document, declaration, cancellationToken),
+                async cancellationToken => await AnnotationSyntax.AddKeyAttributesAsync(context.Document, declaration, withMessagePackObject: false, cancellationToken).ConfigureAwait(false) ?? context.Document,
                 equivalenceKey: $"AddKeys:{declaration.Identifier.ValueText}"),
             context.Diagnostics);
-    }
-
-    static async Task<Document> AddKeysAsync(Document document, TypeDeclarationSyntax declaration, CancellationToken cancellationToken)
-    {
-        var editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
-        AnnotationSyntax.AddKeyAttributes(editor, editor.SemanticModel, declaration);
-        return editor.GetChangedDocument();
     }
 }

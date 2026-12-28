@@ -67,6 +67,18 @@ public sealed class MessagePackGenerator : IIncrementalGenerator
             }
         });
 
+        var inheritedReservations = context.SyntaxProvider.CreateSyntaxProvider(
+                predicate: static (node, _) => node is ClassDeclarationSyntax { BaseList.Types.Count: > 0 } or RecordDeclarationSyntax { BaseList.Types.Count: > 0 },
+                transform: static (ctx, cancellationToken) => ObjectParser.CheckInheritedReservations(ctx, cancellationToken))
+            .Where(static diagnostics => diagnostics.Length > 0);
+        context.RegisterSourceOutput(inheritedReservations, static (spc, diagnostics) =>
+        {
+            foreach (var diagnostic in diagnostics)
+            {
+                spc.ReportDiagnostic(diagnostic.ToDiagnostic());
+            }
+        });
+
         // per-type formatter files: incremental per model
         var typeModels = results
             .Select(static (r, _) => (r.Object, r.Union))

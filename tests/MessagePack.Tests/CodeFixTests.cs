@@ -75,6 +75,49 @@ public class CodeFixTests
     }
 
     [Fact]
+    public async Task AddKeyAttributes_SkipsReservedKeysThroughoutTheEdit()
+    {
+        var fixedSource = await ApplyFixAsync(new AddKeyAttributesCodeFixProvider(), analyzer: null, """
+            using MessagePack;
+            [MessagePackObject, ReservedKey(1)]
+            public record Parent
+            {
+                [Key(0)] public int Id { get; set; }
+            }
+            [MessagePackObject, ReservedKey(3), ReservedKey(4), ReservedKey(6), ReservedKey(8), ReservedKey(50)]
+            public record Person(string Name) : Parent
+            {
+                public int Score { get; set; }
+                public int A, B;
+            }
+            """, "MsgPack001");
+        Assert.Contains("[property: Key(2)]", fixedSource);
+        Assert.Matches(@"\[Key\(5\)\]\s*public int Score", fixedSource);
+        Assert.Matches(@"\[Key\(7\)\]\s*public int A;", fixedSource);
+        Assert.Matches(@"\[Key\(9\)\]\s*public int B;", fixedSource);
+    }
+
+    [Fact]
+    public async Task AddKeyAttributes_ReservedStringKeyNeedsAnExplicitChoice()
+    {
+        using var workspace = new AdhocWorkspace();
+        var (_, actions) = await CollectFixesAsync(workspace, new AddKeyAttributesCodeFixProvider(), analyzer: null, """
+            using MessagePack;
+            [MessagePackObject, ReservedKey("Name")]
+            public class Parent
+            {
+                [Key("id")] public int Id { get; set; }
+            }
+            [MessagePackObject]
+            public class Person : Parent
+            {
+                public string? Name { get; set; }
+            }
+            """, "MsgPack001");
+        Assert.Empty(actions);
+    }
+
+    [Fact]
     public async Task AddKeyAttributes_AnnotatesPositionalRecordParameters()
     {
         // the fix used to walk declaration.Members only, so a positional record got an empty edit
@@ -190,14 +233,17 @@ public class CodeFixTests
         Assert.Contains("UnionTag(typeof(Square), 1)", fixedSource);
     }
 
-    [Fact]
-    public async Task AddUnionTag_ForUntaggedClosedDerived()
+    [Theory]
+    [InlineData("", 1)]
+    [InlineData("[ReservedUnionTag(1), ReservedUnionTag(2), ReservedUnionTag(50)]", 3)]
+    public async Task AddUnionTag_ForUntaggedClosedDerived(string reservations, int expectedTag)
     {
-        var fixedSource = await ApplyFixAsync(new AddUnionTagCodeFixProvider(), new ClosedUnionCoverageAnalyzer(), """
+        var fixedSource = await ApplyFixAsync(new AddUnionTagCodeFixProvider(), new ClosedUnionCoverageAnalyzer(), $$"""
             using MessagePack;
             using System.Runtime.CompilerServices;
             [MessagePackObject]
             [UnionTag(typeof(Circle), 0)]
+            {{reservations}}
             [IsClosedType(DerivedTypes = new[] { typeof(Circle), typeof(Square) })]
             public abstract class Shape { }
             [MessagePackObject] public class Circle : Shape { [Key(0)] public double R { get; set; } }
@@ -210,7 +256,7 @@ public class CodeFixTests
                 }
             }
             """, "MsgPack106");
-        Assert.Contains("UnionTag(typeof(Square), 1)", fixedSource);
+        Assert.Contains($"UnionTag(typeof(Square), {expectedTag})", fixedSource);
     }
 
     [Fact]

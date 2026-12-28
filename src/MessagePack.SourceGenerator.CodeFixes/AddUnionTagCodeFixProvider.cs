@@ -11,7 +11,7 @@ namespace MessagePack.CodeFixes;
 /// <summary>
 /// MsgPack106 (closed hierarchy) and MsgPack107 (pattern union): an untagged case gets its [UnionTag(typeof(Case),
 /// nextTag)] appended on the root, whose identity rides in the diagnostic's RootDocId/CaseDocId properties (the tag
-/// continues after the highest already declared, the tag rides last in every attribute shape).
+/// continues after the highest active tag and skips reserved tags).
 /// </summary>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(AddUnionTagCodeFixProvider))]
 [Shared]
@@ -54,23 +54,23 @@ public sealed class AddUnionTagCodeFixProvider : CodeFixProvider
                     break;
                 }
             }
-            if (rootDocument is null || rootDeclaration is null)
+            if (rootDocument is null || rootDeclaration is null || AnnotationSyntax.NextUnionTag(root) is not int nextTag)
             {
                 continue;
             }
             context.RegisterCodeFix(
                 CodeAction.Create(
                     $"Add [UnionTag] for '{caseType.Name}' to '{root.Name}'",
-                    cancellationToken => AddTagAsync(rootDocument, rootDeclaration, root, caseType, cancellationToken),
+                    cancellationToken => AddTagAsync(rootDocument, rootDeclaration, caseType, nextTag, cancellationToken),
                     equivalenceKey: $"AddUnionTag:{rootId}:{caseId}"),
                 diagnostic);
         }
     }
 
-    static async Task<Solution> AddTagAsync(Document document, TypeDeclarationSyntax rootDeclaration, INamedTypeSymbol root, INamedTypeSymbol caseType, CancellationToken cancellationToken)
+    static async Task<Solution> AddTagAsync(Document document, TypeDeclarationSyntax rootDeclaration, INamedTypeSymbol caseType, int nextTag, CancellationToken cancellationToken)
     {
         var editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
-        AnnotationSyntax.AddUnionTag(editor, rootDeclaration, root, caseType);
+        AnnotationSyntax.AddUnionTag(editor, rootDeclaration, caseType, nextTag);
         return editor.GetChangedDocument().Project.Solution;
     }
 }

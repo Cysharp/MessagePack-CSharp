@@ -15,6 +15,7 @@ namespace MessagePack.SourceGenerator;
 static class UnionParser
 {
     const string UnionTagAttributeName = "MessagePack.UnionTagAttribute";
+    const string ReservedUnionTagAttributeName = "MessagePack.ReservedUnionTagAttribute";
 
     public static bool HasUnionTag(INamedTypeSymbol type)
     {
@@ -126,8 +127,16 @@ static class UnionParser
             return new UnionParseResult(null, new EquatableArray<DiagnosticInfo>([.. diagnostics]));
         }
 
+        HashSet<int>? reservedTags = null;
         foreach (var attribute in type.GetAttributes())
         {
+            if (attribute.AttributeClass?.ToDisplayString() == ReservedUnionTagAttributeName
+                && attribute.ConstructorArguments.Length == 1
+                && attribute.ConstructorArguments[0].Value is int reservedTag)
+            {
+                (reservedTags ??= new()).Add(reservedTag);
+            }
+
             // as ObjectParser: the type-level registration matches the attribute class exactly, so a derived
             // formatter attribute would be silently outranked by this union formatter
             if (attribute.AttributeClass is { } attributeClass
@@ -286,6 +295,12 @@ static class UnionParser
                 continue;
             }
             var caseTypeName = caseType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            if (reservedTags?.Contains(tag) == true)
+            {
+                diagnostics.Add(new DiagnosticInfo(Diagnostics.ReservedKey, $"'{typeName}' uses reserved union tag {tag} for '{caseType.ToDisplayString()}'.", LocationInfo.From(attribute) ?? typeLocation));
+                valid = false;
+                continue;
+            }
             if (!seenTags.Add(tag))
             {
                 diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidUnion, $"'{typeName}': [UnionTag] tag {tag} is declared more than once.", typeLocation));

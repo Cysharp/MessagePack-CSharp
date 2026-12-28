@@ -16,6 +16,7 @@ namespace MessagePack.SourceGenerator;
 static class ObjectParser
 {
     const string KeyAttributeName = "MessagePack.KeyAttribute";
+    const string ReservedKeyAttributeName = "MessagePack.ReservedKeyAttribute";
     const string IgnoreMemberAttributeName = "MessagePack.IgnoreMemberAttribute";
     const string IgnoreDataMemberAttributeName = "System.Runtime.Serialization.IgnoreDataMemberAttribute";
     const string NonSerializedAttributeName = "System.NonSerializedAttribute";
@@ -45,17 +46,31 @@ static class ObjectParser
     public static ParseResult Parse(GeneratorAttributeSyntaxContext context)
     {
         var objectAttribute = context.Attributes[0];
+        var input = new ObjectInput((INamedTypeSymbol)context.TargetSymbol, objectAttribute, context.SemanticModel);
         if (!ReadNamedBool(objectAttribute, "SuppressSourceGeneration"))
         {
-            var result = Parse(context, suppressed: false);
+            var result = Parse(input, suppressed: false);
             if (result.Model is null && ReadOmitWritingMembers(objectAttribute) != OmitNever
                 && result.Diagnostics.Any(static d => d.Descriptor == Diagnostics.UnsupportedType)
                 && !result.Diagnostics.Any(static d => d.Descriptor.DefaultSeverity == DiagnosticSeverity.Error))
             {
                 // skipped with a warning and left to the reflection tier, which refuses a type with this option at run
                 // time: said here, where it can still be fixed
-                var skippedType = (INamedTypeSymbol)context.TargetSymbol;
+                var skippedType = input.Type;
                 return new ParseResult(null, new EquatableArray<DiagnosticInfo>([.. result.Diagnostics, new DiagnosticInfo(Diagnostics.InvalidObjectAttribute, $"'{skippedType.ToDisplayString()}': OmitWritingMembers requires the source-generated formatter, and none is generated for this type (see the MsgPack005 warning); the reflection tier writes every member and refuses the type. Change the type so that it is generated, or remove OmitWritingMembers.", LocationInfo.From(skippedType))]));
+            }
+            if (result.Model is null && HasReservedKey(input.Type)
+                && result.Diagnostics.Any(static d => d.Descriptor == Diagnostics.UnsupportedType)
+                && !result.Diagnostics.Any(static d => d.Descriptor.DefaultSeverity == DiagnosticSeverity.Error))
+            {
+                // skipped with a warning and left to the reflection tier, which never looks at a reservation: the
+                // member keys are checked the way they are under SuppressSourceGeneration, since the gate that
+                // skipped the type may sit in front of them
+                var reuse = Parse(input, suppressed: true).Diagnostics.Where(static d => d.Descriptor == Diagnostics.ReservedKey).ToList();
+                if (reuse.Count > 0)
+                {
+                    return new ParseResult(null, new EquatableArray<DiagnosticInfo>([.. result.Diagnostics, .. reuse]));
+                }
             }
             return result;
         }
@@ -63,7 +78,7 @@ static class ObjectParser
         if (ReadNamedBool(objectAttribute, "AllowCircularReferences"))
         {
             // the runtime tiers cannot serve the envelope/back-reference wire
-            var type = (INamedTypeSymbol)context.TargetSymbol;
+            var type = input.Type;
             return Invalid([new DiagnosticInfo(Diagnostics.InvalidCircularReference, $"'{type.ToDisplayString()}': AllowCircularReferences requires the source-generated formatter and cannot combine with SuppressSourceGeneration.", LocationInfo.From(type))]);
         }
 
@@ -73,38 +88,86 @@ static class ObjectParser
         // Only the diagnostics whose condition the reflection tier shares are kept: everything else the parse reports
         // is about what generated code can express or reach, which is not this type's concern (often it is the reason
         // the flag is set).
-        var validation = Parse(context, suppressed: true);
+        var validation = Parse(input, suppressed: true);
         var kept = validation.Diagnostics.Where(static d => IsSharedWithReflectionTier(d.Descriptor)).ToList();
         if (ReadOmitWritingMembers(objectAttribute) != OmitNever)
         {
-            var suppressedType = (INamedTypeSymbol)context.TargetSymbol;
+            var suppressedType = input.Type;
             kept.Add(new DiagnosticInfo(Diagnostics.InvalidObjectAttribute, $"'{suppressedType.ToDisplayString()}': OmitWritingMembers requires the source-generated formatter and cannot combine with SuppressSourceGeneration; the reflection tier writes every member and refuses the type.", LocationInfo.From(suppressedType)));
         }
         return new ParseResult(null, new EquatableArray<DiagnosticInfo>([.. kept]));
     }
 
+    // Reflection also reads subclasses through an inherited [MessagePackObject]. Reuse the
+    // suppressed parser to validate their reservations without emitting a formatter for them.
+    internal static EquatableArray<DiagnosticInfo> CheckInheritedReservations(GeneratorSyntaxContext context, CancellationToken cancellationToken)
+    {
+        if (context.SemanticModel.GetDeclaredSymbol((TypeDeclarationSyntax)context.Node, cancellationToken) is not INamedTypeSymbol
+            { TypeKind: TypeKind.Class, IsAbstract: false, BaseType: { SpecialType: not SpecialType.System_Object } parent } type
+            || HasMessagePackObjectAttribute(type)
+            || !HasReservedKey(type)
+            || Analyzers.FormatterSymbols.FindInheritedMessagePackObject(parent) is not { } attribute)
+        {
+            return default;
+        }
+
+        // A partial type can specify a base list in more than one declaration.
+        if (type.DeclaringSyntaxReferences.Length > 1)
+        {
+            foreach (var reference in type.DeclaringSyntaxReferences)
+            {
+                if (reference.GetSyntax(cancellationToken) is TypeDeclarationSyntax { BaseList.Types.Count: > 0 })
+                {
+                    if (reference.SyntaxTree != context.Node.SyntaxTree || reference.Span != context.Node.Span)
+                    {
+                        return default;
+                    }
+                    break;
+                }
+            }
+        }
+
+        var result = Parse(new ObjectInput(type, attribute, context.SemanticModel), suppressed: true);
+        return new EquatableArray<DiagnosticInfo>([.. result.Diagnostics.Where(static d => d.Descriptor == Diagnostics.ReservedKey)]);
+    }
+
+    static bool HasReservedKey(INamedTypeSymbol type)
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            if (HasAttribute(current, ReservedKeyAttributeName))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // The declaration mistakes ReflectionObjectFormatter refuses with an exception of the same wording (BuildAttributedTable,
-    // SelectConstructor), and the one it lets through silently (a keyed member it cannot write back). MsgPack004 is not
+    // SelectConstructor), and those it lets through silently (an unwritable member or a reserved key). MsgPack004 is not
     // among them: without a usable constructor the reflection tier still serializes and populates an existing instance.
     static bool IsSharedWithReflectionTier(DiagnosticDescriptor descriptor) =>
         descriptor == Diagnostics.MemberNeedsKey
         || descriptor == Diagnostics.MixedKeys
         || descriptor == Diagnostics.DuplicateKey
+        || descriptor == Diagnostics.ReservedKey
         || descriptor == Diagnostics.MemberNotSettable
         || descriptor == Diagnostics.InvalidKey
         || descriptor == Diagnostics.InvalidSerializationConstructor
         || descriptor == Diagnostics.OverrideChangesKey;
 
+    readonly record struct ObjectInput(INamedTypeSymbol Type, AttributeData ObjectAttribute, SemanticModel SemanticModel);
+
     // suppressed: the type is validated only (SuppressSourceGeneration). The gates that exist because of generated
     // code are skipped so that the member, key and constructor checks are reached, and those checks follow the
     // reflection tier where it is more permissive than generated code can be.
-    static ParseResult Parse(GeneratorAttributeSyntaxContext context, bool suppressed)
+    static ParseResult Parse(ObjectInput context, bool suppressed)
     {
         var diagnostics = new List<DiagnosticInfo>();
-        var type = (INamedTypeSymbol)context.TargetSymbol;
+        var type = context.Type;
         var typeLocation = LocationInfo.From(type);
         var typeName = type.ToDisplayString();
-        var objectAttribute = context.Attributes[0];
+        var objectAttribute = context.ObjectAttribute;
 
         var AllowCircularReferences = ReadNamedBool(objectAttribute, "AllowCircularReferences");
         var omitPolicy = ReadOmitWritingMembers(objectAttribute);
@@ -253,8 +316,30 @@ static class ObjectParser
         // execution test).
         var candidates = new List<Candidate>();
         var seenOverrideRoots = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        // Reservations follow members down the hierarchy, but never contribute to the array length or key mode.
+        // A reserved name also counts in the form the naming policy gives it ("OldName" reserves "oldName" under
+        // CamelCase, Spelling keeps what was written): the name of the removed member is what gets written into
+        // the attribute as often as its serialized form, and that reservation would otherwise never match anything.
+        Dictionary<object, (INamedTypeSymbol Type, string? Spelling)>? reservedKeys = null;
         for (var current = type; current is not null && current.SpecialType != SpecialType.System_Object && current.SpecialType != SpecialType.System_ValueType; current = current.BaseType)
         {
+            foreach (var attribute in current.GetAttributes())
+            {
+                if (attribute.AttributeClass?.ToDisplayString() == ReservedKeyAttributeName
+                    && attribute.ConstructorArguments.Length == 1
+                    && attribute.ConstructorArguments[0] is { Kind: TypedConstantKind.Primitive, Value: { } reservedKey })
+                {
+                    (reservedKeys ??= new())[reservedKey] = (current, null);
+                    if (reservedKey is string reservedName
+                        && KeyNamingPolicyConverter.ConvertName(namingPolicy, reservedName) is var policyName
+                        && policyName != reservedName
+                        && !reservedKeys.ContainsKey(policyName))
+                    {
+                        reservedKeys.Add(policyName, (current, reservedName));
+                    }
+                }
+            }
+
             foreach (var member in current.GetMembers())
             {
                 if (member is IPropertySymbol { ExplicitInterfaceImplementations.Length: > 0 } explicitImplementation)
@@ -538,7 +623,7 @@ static class ObjectParser
             CustomFormatterModel? custom = null;
             if (formatterAttribute is not null)
             {
-                if (!TryBuildCustomFormatter(formatterAttribute, memberType, $"{typeName}.{symbol.Name}", LocationInfo.From(symbol), context, diagnostics, out custom, accessScope: allowPrivate ? type : null))
+                if (!TryBuildCustomFormatter(formatterAttribute, memberType, $"{typeName}.{symbol.Name}", LocationInfo.From(symbol), context.SemanticModel, diagnostics, out custom, accessScope: allowPrivate ? type : null))
                 {
                     valid = false;
                     continue;
@@ -595,6 +680,37 @@ static class ObjectParser
                 diagnostics.Add(ObsoleteErrorDiagnostic(typeName, symbol));
                 valid = false;
                 continue;
+            }
+
+            if (reservedKeys is not null)
+            {
+                // An alias binds stored data just like the canonical key. Aliases are read verbatim;
+                // the reservation already contains both the literal and the policy-derived spelling.
+                var conflict = CheckReservation((object?)intKey ?? stringKey!, "member key");
+                if (stringKey is not null)
+                {
+                    foreach (var name in ReadAliases(symbol, "MessagePack.KeyAliasAttribute"))
+                    {
+                        conflict |= CheckReservation(name, "key alias");
+                    }
+                }
+                if (conflict)
+                {
+                    valid = false;
+                    continue;
+                }
+
+                bool CheckReservation(object candidate, string kind)
+                {
+                    if (!reservedKeys.TryGetValue(candidate, out var reserved))
+                    {
+                        return false;
+                    }
+                    var keyText = candidate is int index ? index.ToString(CultureInfo.InvariantCulture) : SymbolDisplay.FormatLiteral((string)candidate, quote: true);
+                    var reservedAs = reserved.Spelling is null ? "" : $", which is what the naming policy makes of {SymbolDisplay.FormatLiteral(reserved.Spelling, quote: true)}";
+                    diagnostics.Add(new DiagnosticInfo(Diagnostics.ReservedKey, $"'{typeName}.{symbol.Name}' uses {kind} {keyText}{reservedAs} reserved on '{reserved.Type.ToDisplayString()}'.", memberLocation));
+                    return true;
+                }
             }
 
             if (intKey is { } key)
@@ -2062,7 +2178,7 @@ static class ObjectParser
     }
 
     // [EnumMember(Value = "...")] with a non-null value, the rename EnumAsStringFormatter honors
-    static string? EnumMemberValue(IFieldSymbol field)
+    internal static string? EnumMemberValue(IFieldSymbol field)
     {
         foreach (var attribute in field.GetAttributes())
         {
@@ -3161,7 +3277,7 @@ static class ObjectParser
         ITypeSymbol memberType,
         string subject,
         LocationInfo? location,
-        GeneratorAttributeSyntaxContext context,
+        SemanticModel targetModel,
         List<DiagnosticInfo> diagnostics,
         out CustomFormatterModel? custom,
         INamedTypeSymbol? accessScope = null,
@@ -3173,7 +3289,7 @@ static class ObjectParser
         {
             // a `dynamic` member is object to the generated code (its formatter field is object's, and typeof(dynamic)
             // is CS1962): the factory is asked for object, and a formatter is matched against object
-            memberType = context.SemanticModel.Compilation.GetSpecialType(SpecialType.System_Object);
+            memberType = targetModel.Compilation.GetSpecialType(SpecialType.System_Object);
         }
 
         // two attribute shapes: the Type-based constructor (first argument is the factory type,
@@ -3203,7 +3319,7 @@ static class ObjectParser
             return false;
         }
 
-        var compilation = context.SemanticModel.Compilation;
+        var compilation = targetModel.Compilation;
         SemanticModel? semanticModel = null;
         var position = 0;
         // (an attribute on a member inherited from another project is a source symbol of THAT compilation in the IDE,
@@ -3211,8 +3327,8 @@ static class ObjectParser
         // bound like the metadata it is in a command-line build)
         if (attribute.ApplicationSyntaxReference is { } application && compilation.ContainsSyntaxTree(application.SyntaxTree))
         {
-            semanticModel = application.SyntaxTree == context.SemanticModel.SyntaxTree
-                ? context.SemanticModel
+            semanticModel = application.SyntaxTree == targetModel.SyntaxTree
+                ? targetModel
                 : compilation.GetSemanticModel(application.SyntaxTree);
             position = application.Span.Start;
         }
@@ -3285,7 +3401,7 @@ static class ObjectParser
 
         if (openGenericTarget is not null)
         {
-            return TryBuildOpenGenericFormatter(formatterType, definition, formatterInterface, openGenericTarget, arguments, member, location, context, diagnostics, out custom);
+            return TryBuildOpenGenericFormatter(formatterType, definition, formatterInterface, openGenericTarget, arguments, member, location, targetModel, diagnostics, out custom);
         }
 
         // a closed formatter type would pin one buffer pair and can never satisfy the generated formatter's own
@@ -3305,7 +3421,7 @@ static class ObjectParser
             return false;
         }
 
-        if (LacksRefStructAllowance(definition, context, out var why))
+        if (LacksRefStructAllowance(definition, targetModel, out var why))
         {
             diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidFormatterAttribute, $"'{member}': '{formatterType.ToDisplayString()}' cannot be closed over the generated formatter's buffer types on this target (CS9244) because {why}.", location));
             return false;
@@ -3330,7 +3446,7 @@ static class ObjectParser
         ImmutableArray<TypedConstant> arguments,
         string member,
         LocationInfo? location,
-        GeneratorAttributeSyntaxContext context,
+        SemanticModel targetModel,
         List<DiagnosticInfo> diagnostics,
         out CustomFormatterModel? custom)
     {
@@ -3356,7 +3472,7 @@ static class ObjectParser
                 return false;
             }
         }
-        if (LacksRefStructAllowance(definition, context, out var why))
+        if (LacksRefStructAllowance(definition, targetModel, out var why))
         {
             diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidFormatterAttribute, $"'{member}': '{formatterType.ToDisplayString()}' cannot be closed over the generated formatter's buffer types on this target (CS9244) because {why}.", location));
             return false;
@@ -3467,10 +3583,10 @@ static class ObjectParser
     // buffers, to the attributed formatter: that one's parameters must allow them too (CS9244 otherwise). The
     // referenced Roslyn predates the constraint, so a declaration in this compilation is read off its syntax, and a
     // referenced library is judged by its target framework (nothing before .NET 9 can declare the constraint).
-    static bool LacksRefStructAllowance(INamedTypeSymbol definition, GeneratorAttributeSyntaxContext context, out string reason)
+    static bool LacksRefStructAllowance(INamedTypeSymbol definition, SemanticModel targetModel, out string reason)
     {
         reason = "";
-        if (!context.SemanticModel.SyntaxTree.Options.PreprocessorSymbolNames.Contains("NET9_0_OR_GREATER"))
+        if (!targetModel.SyntaxTree.Options.PreprocessorSymbolNames.Contains("NET9_0_OR_GREATER"))
         {
             return false; // a downlevel target closes downlevel formatters as they are
         }
@@ -3481,7 +3597,7 @@ static class ObjectParser
             // here, so the convention is asked instead of the syntax.
             if (Generators.BufferConstraintsGenerator.ReceivesGeneratedConstraints(definition))
             {
-                if (Generators.BufferConstraintsGenerator.SupportsAllowsRefStruct(context.SemanticModel.Compilation))
+                if (Generators.BufferConstraintsGenerator.SupportsAllowsRefStruct(targetModel.Compilation))
                 {
                     return false;
                 }
@@ -4098,6 +4214,19 @@ static class ObjectParser
         foreach (var attribute in symbol.GetAttributes())
         {
             yield return attribute;
+        }
+    }
+
+    internal static IEnumerable<string> ReadAliases(ISymbol symbol, string attributeName)
+    {
+        foreach (var attribute in MemberAttributes(symbol))
+        {
+            if (attribute.AttributeClass?.ToDisplayString() == attributeName
+                && attribute.ConstructorArguments.Length == 1
+                && attribute.ConstructorArguments[0] is { Kind: TypedConstantKind.Primitive, Value: string name })
+            {
+                yield return name;
+            }
         }
     }
 
