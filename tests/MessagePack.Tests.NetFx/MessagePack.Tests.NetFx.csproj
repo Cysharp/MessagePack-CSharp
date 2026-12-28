@@ -43,6 +43,8 @@
     <!-- MessagePackWriter / MessagePackReader over the Compatible buffers of the netstandard2.0 core (WriteTo(Stream) takes its array path here) -->
     <Compile Include="..\MessagePack.Tests\MessagePackWriterTests.cs" Link="MessagePackWriterTests.cs" />
     <Compile Include="..\MessagePack.Tests\MessagePackReaderTests.cs" Link="MessagePackReaderTests.cs" />
+    <!-- decimal as str against System.Memory's Utf8Formatter / Utf8Parser, the BCL of this asset -->
+    <Compile Include="..\MessagePack.Tests\DecimalTextTests.cs" Link="DecimalTextTests.cs" />
   </ItemGroup>
 
 </Project>

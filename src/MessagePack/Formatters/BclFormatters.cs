@@ -3,6 +3,7 @@ using System.Buffers.Text;
 using System.Collections;
 using System.Globalization;
 using System.Text;
+using MessagePack.Internal;
 
 namespace MessagePack.Formatters;
 
@@ -24,7 +25,10 @@ public sealed partial class DecimalFormatter<TWriteBuffer, TReadBuffer> : IMessa
         // invariant decimal is at most 31 utf8 bytes (sign + 29 digits + point)
         // always fixstr, so the 1-byte header is known upfront and the digits are formatted straight into the buffer window.
         var span = buffer.GetSpan(1 + MessagePackRange.MaxFixStringLength);
-        if (Utf8Formatter.TryFormat(value, span.Slice(1, MessagePackRange.MaxFixStringLength), out var written))
+        var text = span.Slice(1, MessagePackRange.MaxFixStringLength);
+        // a mantissa of 64 bits (prices, quantities) skips the BCL formatter: same bytes, see Utf8Decimal
+        var written = Utf8Decimal.TryFormat(value, text);
+        if (written != 0 || Utf8Formatter.TryFormat(value, text, out written))
         {
             span[0] = (byte)(MessagePackCode.MinFixStr | written);
             buffer.Advance(1 + written);
@@ -57,7 +61,9 @@ internal static class DecimalCodec
         {
             throw new MessagePackSerializationException("Truncated MessagePack data reading decimal.");
         }
-        if (!Utf8Parser.TryParse(payload.Slice(0, byteCount), out decimal result, out var consumed) || consumed != byteCount)
+        // the text DecimalFormatter writes for a mantissa of 64 bits skips the BCL parser: same value, see Utf8Decimal
+        if (!Utf8Decimal.TryParse(payload, byteCount, out var result) &&
+            (!Utf8Parser.TryParse(payload.Slice(0, byteCount), out result, out var consumed) || consumed != byteCount))
         {
             throw new MessagePackSerializationException("Can't parse to decimal, input string was not in a correct format.");
         }

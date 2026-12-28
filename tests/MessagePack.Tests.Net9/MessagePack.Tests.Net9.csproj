@@ -27,4 +27,9 @@
     <ProjectReference Include="..\..\src\MessagePack.SourceGenerator\MessagePack.SourceGenerator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- decimal as str against the BCL of this runtime -->
+    <Compile Include="..\MessagePack.Tests\DecimalTextTests.cs" Link="DecimalTextTests.cs" />
+  </ItemGroup>
+
 </Project>
