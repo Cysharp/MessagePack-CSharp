@@ -82,7 +82,7 @@ public sealed class UncheckedReservationAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var objectAttribute = IneffectiveAnnotationAnalyzer.FindMessagePackObjectAttribute(type);
+        var objectAttribute = FormatterSymbols.FindInheritedMessagePackObject(type);
         if (objectAttribute is null)
         {
             if (type.TypeKind == TypeKind.Struct || type.IsSealed)

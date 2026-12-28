@@ -190,7 +190,7 @@ public sealed class IneffectiveAnnotationAnalyzer : DiagnosticAnalyzer
         _ => true,
     };
 
-    internal static AttributeData? FindMessagePackObjectAttribute(INamedTypeSymbol type)
+    static AttributeData? FindMessagePackObjectAttribute(INamedTypeSymbol type)
     {
         foreach (var attribute in type.GetAttributes())
         {

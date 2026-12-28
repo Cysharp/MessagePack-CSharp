@@ -59,7 +59,7 @@ static class AttributeFormatterParser
             // registered by the definition: a factory is asked for every instantiation, a formatter generic over the
             // buffer pair and the type's own parameters (BoxFormatter<TWriteBuffer, TReadBuffer, T> for Box<T>) is closed
             // like a generated generic formatter
-            if (!ObjectParser.TryBuildCustomFormatter(context.Attributes[0], type, typeName, typeLocation, context, diagnostics, out var openCustom, openGenericTarget: type))
+            if (!ObjectParser.TryBuildCustomFormatter(context.Attributes[0], type, typeName, typeLocation, context.SemanticModel, diagnostics, out var openCustom, openGenericTarget: type))
             {
                 return Empty(diagnostics);
             }
@@ -75,7 +75,7 @@ static class AttributeFormatterParser
                     OpenFormatterReference: openFormatterReference),
                 new EquatableArray<DiagnosticInfo>([.. diagnostics]));
         }
-        if (!ObjectParser.TryBuildCustomFormatter(context.Attributes[0], type, typeName, typeLocation, context, diagnostics, out var custom))
+        if (!ObjectParser.TryBuildCustomFormatter(context.Attributes[0], type, typeName, typeLocation, context.SemanticModel, diagnostics, out var custom))
         {
             return Empty(diagnostics);
         }

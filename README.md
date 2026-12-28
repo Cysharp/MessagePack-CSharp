@@ -241,9 +241,11 @@ public class Player
 * `[ReservedUnionTag(1)]` on a [union](#union) root reserves a case tag. A tag and a member key can have the same number.
 * `[ReservedEnumValue(3)]` on an enum reserves a number, including for implicitly numbered members. Add `[ReservedEnumValue("Cancelled")]` to reserve a name as well. Names match both C# names and `[EnumMember(Value = "...")]` names, case-sensitively. For `[Flags]`, only an exact numeric match conflicts.
 
-The C# source generator reports reuse on `[MessagePackObject]` types as MsgPack033. A type that it leaves to the reflection formatter (MsgPack005) is still checked where the generator can read its keys. The analyzer checks annotated enums independently (MsgPack116). The IDE code fixes skip reserved numbers when assigning keys and tags.
+A reserved name also conflicts with a read alias (`[KeyAlias]` or `[EnumAlias]`). To rename a member and keep reading its old name, use an alias and leave that name unreserved.
 
-Nothing checks a reservation on a type without `[MessagePackObject]`, such as a `[DataContract]` or contractless type. A reservation that cannot take effect is an error too (MsgPack118): `[ReservedKey]` on a struct or sealed class without `[MessagePackObject]`, an index reserved on a map or a name reserved on an array, and `[ReservedUnionTag]` on a type without `[UnionTag]`.
+The C# source generator reports reuse on `[MessagePackObject]` types as MsgPack033. It checks concrete derived classes even when they inherit `[MessagePackObject]` without declaring it themselves. A type that it leaves to the reflection formatter (MsgPack005) is still checked where the generator can read its keys. The analyzer checks annotated enums independently (MsgPack116). The IDE code fixes skip reserved numbers when assigning keys and tags.
+
+Nothing checks a reservation on a type that neither declares nor inherits `[MessagePackObject]`, such as a `[DataContract]` or contractless type. A reservation that cannot take effect is an error too (MsgPack118): `[ReservedKey]` on a struct or sealed class without `[MessagePackObject]`, an index reserved on a map or a name reserved on an array, and `[ReservedUnionTag]` on a type without `[UnionTag]`.
 
 Reservations only affect compile-time checks. They do not extend arrays, reject incoming data or change how [unknown members](#unknown-members) round-trip. Keep an obsolete member until old readers that still need its value have been updated.
 

@@ -45,6 +45,78 @@ public class ReservationTests
             """, "1");
     }
 
+    [Theory]
+    [InlineData("MessagePackObject", "1", "[Key(1)] public int Count { get; set; }")]
+    [InlineData("MessagePackObject(KeyNamingPolicy.CamelCase)", "\"oldName\"", "public int OldName;")]
+    public void InheritingOnlyTheObjectAttribute_StillChecksTheReflectionContract(string options, string key, string member)
+    {
+        AssertReuse($$"""
+            [{{options}}, ReservedKey({{key}})]
+            public class Base { }
+            public partial class Reused : Base { }
+            public partial class Reused : System.IDisposable { {{member}} public void Dispose() { } }
+            """, key);
+    }
+
+    [Fact]
+    public void InheritingOnlyTheObjectAttribute_AllowsOtherKeysWithoutGeneratingAFormatter()
+    {
+        var result = RunGenerator("""
+            [MessagePackObject, ReservedKey(1)]
+            public class Base { [Key(0)] public int Id; }
+            public sealed class Fine : Base
+            {
+                [IgnoreMember, Key(1)] public int Ignored;
+                [Key(2)] public int Count;
+            }
+            """);
+        Assert.Empty(result.Diagnostics);
+        Assert.DoesNotContain(result.GeneratedTrees, static t => t.FilePath.Contains("FineFormatter"));
+    }
+
+    // Use the runtime attribute when available. Older runtimes need just its metadata shape.
+    static readonly string KeyAliasDeclaration = typeof(MessagePackObjectAttribute).Assembly.GetType("MessagePack.KeyAliasAttribute") is not null ? "" : """
+        namespace MessagePack
+        {
+            [System.AttributeUsage(System.AttributeTargets.Property | System.AttributeTargets.Field, AllowMultiple = true)]
+            public sealed class KeyAliasAttribute : System.Attribute { public KeyAliasAttribute(string key) { } }
+        }
+        """;
+
+    [Theory]
+    [InlineData("[MessagePackObject(KeyNamingPolicy.CamelCase)]")]
+    [InlineData("[MessagePackObject(KeyNamingPolicy.CamelCase, SuppressSourceGeneration = true)]")]
+    [InlineData("")]
+    public void InheritedReservation_RejectsReadAliasInPolicyForm(string annotation)
+    {
+        AssertReuse($$"""
+            {{KeyAliasDeclaration}}
+            [MessagePackObject(KeyNamingPolicy.CamelCase), ReservedKey("OldName")]
+            public class Base { }
+            {{annotation}}
+            public class Reused : Base
+            {
+                [Key("current"), KeyAlias("fine"), KeyAlias("oldName")] public int Renamed { get; set; }
+            }
+            """, "oldName");
+    }
+
+    [Fact]
+    public void ReadAliases_AreVerbatimAndIgnoredOnExcludedMembers()
+    {
+        var result = RunGenerator($$"""
+            {{KeyAliasDeclaration}}
+            [MessagePackObject(KeyNamingPolicy.CamelCase), ReservedKey("oldName")]
+            public class Fine
+            {
+                [KeyAlias("OldName")] public int Current { get; set; }
+                [IgnoreMember, KeyAlias("oldName")] public int Ignored;
+            }
+            """);
+        Assert.Empty(result.Diagnostics);
+        Assert.Contains(result.GeneratedTrees, static t => t.FilePath.Contains("FineFormatter"));
+    }
+
     [Fact]
     public void SuppressingGenerationStillChecksTheDeclaration()
     {

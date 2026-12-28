@@ -96,7 +96,7 @@ public class KeyAttribute : Attribute
 
 /// <summary>
 /// Reserves a retired member key on a type and its derived types.
-/// The C# source generator checks the serialized key at compile time. Reservations do not add array slots.
+/// The C# source generator checks serialized keys and read aliases at compile time. Reservations do not add array slots.
 /// </summary>
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct, AllowMultiple = true, Inherited = true)]
 public sealed class ReservedKeyAttribute : Attribute
@@ -195,7 +195,7 @@ public sealed class ReservedEnumValueAttribute : Attribute
     /// <summary>Reserves the unsigned numeric value <paramref name="value"/>.</summary>
     public ReservedEnumValueAttribute(ulong value) { }
 
-    /// <summary>Reserves <paramref name="name"/> as an enum member name or an explicit <c>EnumMember</c> name.</summary>
+    /// <summary>Reserves <paramref name="name"/> as an enum member name, explicit <c>EnumMember</c> name or read alias.</summary>
     public ReservedEnumValueAttribute(string name) { }
 }
 

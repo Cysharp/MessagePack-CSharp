@@ -63,6 +63,31 @@ public class ReservedEnumValueAnalyzerTest
     }
 
     [Fact]
+    public async Task ReservedNames_IncludeEveryReadAlias()
+    {
+        var declaration = typeof(MessagePackObjectAttribute).Assembly.GetType("MessagePack.EnumAliasAttribute") is not null ? "" : """
+            namespace MessagePack
+            {
+                [System.AttributeUsage(System.AttributeTargets.Field, AllowMultiple = true)]
+                public sealed class EnumAliasAttribute : System.Attribute { public EnumAliasAttribute(string name) { } }
+            }
+            """;
+        var diagnostics = await AnalyzerTestHost.RunAnalyzerAsync(new ReservedEnumValueAnalyzer(), $$"""
+            using MessagePack;
+            {{declaration}}
+            [ReservedEnumValue("Retired")]
+            public enum Status
+            {
+                [EnumAlias("Other"), EnumAlias("Retired")] Current,
+                [EnumAlias("RETIRED")] Another,
+            }
+            """);
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("MsgPack116", diagnostic.Id);
+        Assert.Contains("'Status.Current' reuses reserved enum name 'Retired'", diagnostic.GetMessage());
+    }
+
+    [Fact]
     public async Task NonConflictingReservations_DoNotMatchBitPatternsOrOtherEnums()
     {
         var diagnostics = await AnalyzerTestHost.RunAnalyzerAsync(new ReservedEnumValueAnalyzer(), """

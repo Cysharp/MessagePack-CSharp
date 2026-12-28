@@ -78,7 +78,7 @@ public sealed class ReservedEnumValueAnalyzer : DiagnosticAnalyzer
             }
             if (names is not null)
             {
-                // EnumAsString accepts both the CLR name and the [EnumMember] spelling.
+                // Check all accepted spellings, including aliases used only on read.
                 if (names.Contains(field.Name))
                 {
                     Report(field, $"name '{field.Name}'");
@@ -86,6 +86,13 @@ public sealed class ReservedEnumValueAnalyzer : DiagnosticAnalyzer
                 if (ObjectParser.EnumMemberValue(field) is { } alias && alias != field.Name && names.Contains(alias))
                 {
                     Report(field, $"name '{alias}'");
+                }
+                foreach (var readName in ObjectParser.ReadAliases(field, "MessagePack.EnumAliasAttribute"))
+                {
+                    if (names.Contains(readName))
+                    {
+                        Report(field, $"name '{readName}'");
+                    }
                 }
             }
         }

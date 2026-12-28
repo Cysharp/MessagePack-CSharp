@@ -33,6 +33,7 @@ public class UncheckedReservationAnalyzerTest
     // an unsealed class may be the base of an annotated type, which checks the reservations it inherits
     [InlineData("[ReservedKey(1)] public class Base { } [MessagePackObject] public class Derived : Base { [Key(0)] public int X { get; set; } }")]
     [InlineData("[ReservedKey(1)] public abstract class Base { }")]
+    [InlineData("[MessagePackObject] public class Base { [Key(0)] public int Id; } [ReservedKey(1)] public sealed class Derived : Base { [Key(2)] public int Count; }")]
     // the kind the type's keys have
     [InlineData("[MessagePackObject, ReservedKey(1)] public class Array { [Key(0)] public int X { get; set; } }")]
     [InlineData("[MessagePackObject, ReservedKey(\"y\")] public class Map { [Key(\"x\")] public int X { get; set; } }")]
