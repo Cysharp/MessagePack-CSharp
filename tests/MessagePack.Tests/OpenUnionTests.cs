@@ -45,13 +45,15 @@ public class OpenUnionTests
         Assert.Equal(36, back.After!.Value);
     }
 
-    [Fact]
-    public void UnknownCase_ReservesNestedIdsFromAnEarlierRelay()
+    [Theory]
+    [InlineData(0x7f)]
+    [InlineData(0xff)]
+    public void UnknownCase_ReservesNestedIdsFromAnEarlierRelay(byte high)
     {
         // An earlier relay used the upper half of the id space. The outer definition uses
         // array16 and the nested map definition uses a different, sparse id.
         byte[] payload = [
-            0xdc, 0, 2, 0xce, 0xff, 0xff, 0xff, 0xff,
+            0xdc, 0, 2, 0xce, high, 0xff, 0xff, 0xff,
             0x91, 0x92, 0xce, 0x80, 0, 0, 0, 0x80,
         ];
         byte[] bytes = [0x92, 1, .. payload];
@@ -63,6 +65,25 @@ public class OpenUnionTests
         Assert.Equal(9, back.After!.Value);
         Assert.Same(back.After, back.Again);
         Assert.Equal(payload, V4.Deserialize<OldTrackedEnvelope>(forwarded).Item.RawValue.ToArray());
+    }
+
+    [Fact]
+    public void UnknownCase_ReservesIdsAcrossLaterCasesInTheSameMessage()
+    {
+        // Two cases unknown at this relay, with an ordinary tracked sibling between them.
+        // A previous hop used nonconsecutive ids. Reserving only the first case would give
+        // its sibling the id already carried by the second case.
+        byte[] bytes = [
+            0x92,
+            0x94, 0xc0, 0x92, 1, 0x92, 0, 0x91, 0xc0, 0x92, 2, 0x92, 36, 0xc0, 0xc0,
+            0x94, 0xc0, 0x92, 1, 0x92, 1, 0x91, 0xc0, 0xc0, 0xc0,
+        ];
+        Assert.Equal(36, V4.Deserialize<NewTrackedEnvelope[]>(bytes)[0].After!.Value);
+        var relay = V4.Deserialize<OldTrackedEnvelope[]>(bytes);
+        var back = V4.Deserialize<NewTrackedEnvelope[]>(V4.Serialize(relay));
+        Assert.IsType<TrackedShape>(back[0].Item);
+        Assert.Equal(36, back[0].After!.Value);
+        Assert.IsType<TrackedShape>(back[1].Item);
     }
 
     [Fact]

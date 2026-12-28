@@ -53,24 +53,17 @@ public struct SerializeState
 
     sealed class CircularReferenceTable() : Dictionary<object, uint>(ReferenceEqualityComparer.Instance)
     {
-        // Ordinary writers assign ids from zero by dictionary count (an int). After replaying an
-        // opaque definition use the other half of the uint space. A plain pair can look exactly like
-        // a definition, so counting such pairs could advance us into a later case's real id.
-        const uint RelayStart = 1u << 31;
         ulong nextId;
         HashSet<uint>? reserved;
+        HashSet<OpenUnionReferenceIds>? sources;
 
-        internal void Reserve(uint id)
+        internal void Reserve(OpenUnionReferenceIds source)
         {
-            if (nextId < RelayStart)
+            nextId = Math.Max(nextId, source.NextId);
+            // Import each sparse set once even when a message contains many captured cases.
+            if (source.SparseIds is { } ids && (sources ??= new()).Add(source))
             {
-                nextId = RelayStart;
-            }
-            // The sender may itself have relayed the message. Keep sparse ids sparse, and use
-            // the same comparer as the reader since the ids come from the payload.
-            if (id >= nextId)
-            {
-                (reserved ??= new(HashFloodingResistantEqualityComparer.Get<uint>())).Add(id);
+                (reserved ??= new(HashFloodingResistantEqualityComparer.Get<uint>())).UnionWith(ids);
             }
         }
 
@@ -88,7 +81,7 @@ public struct SerializeState
         }
     }
 
-    internal void ReserveCircularReferenceId(uint id) => (circularReferences ??= new()).Reserve(id);
+    internal void ReserveCircularReferenceIds(OpenUnionReferenceIds ids) => (circularReferences ??= new()).Reserve(ids);
 
     /// <summary>Creates state with the given depth limit. Zero means unlimited.</summary>
     public SerializeState(int maxDepth)
@@ -146,6 +139,10 @@ public struct SerializeState
 [StructLayout(LayoutKind.Auto)]
 public struct DeserializeState
 {
+    // All opaque cases in one message share the same reservations. Earlier cases must know about
+    // later definitions when the relay assigns ids to objects between them.
+    internal OpenUnionReferenceIds? OpenUnionIds;
+
     // Same countdown scheme as SerializeState.
     int remainingDepth;
 
@@ -190,6 +187,8 @@ public struct DeserializeState
     // exactly the bytes it hands the formatter.
     internal void Reset(int maxDepth, long messageLength)
     {
+        // An element may already be in the caller's hands when the next one arrives.
+        OpenUnionIds = null;
         remainingDepth = maxDepth <= 0 ? 0 : maxDepth + 1;
         remainingDeclaredElements = messageLength;
     }
