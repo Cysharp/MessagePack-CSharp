@@ -73,6 +73,10 @@
          generator; net11.0-only (C# 15 `union` for Option<T>). Its row rides a pre-mapped twin
          graph (AnswerBcs.cs) because BCS has no null reference and no timestamp type. -->
     <PackageReference Include="BcsSharp" Version="0.1.0" />
+    <!-- LsMsgPack: plans per type, compiled at runtime into straight-line code (expression trees) once a
+         type has been written or read 1000 times; no attributes on the model. Its rows use that path, the one
+         its own comparison reports as fastest on a JIT, not its source generator. -->
+    <PackageReference Include="LsMsgPack" Version="2026.12.25.1" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageReference Include="protobuf-net" Version="3.2.56" />
     <PackageReference Include="System.Numerics.Tensors" Version="10.0.9" />

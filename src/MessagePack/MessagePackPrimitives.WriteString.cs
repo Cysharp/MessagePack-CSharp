@@ -130,7 +130,85 @@ public static partial class MessagePackPrimitives
     // Internal only. Sizing and writing from two separate reads of a mutable field (TOCTOU)
     // would overflow the reservation. The safe entrances, buffer.WriteString and TryWriteString's worst-case fast path,
     // reach this exact code with size and data derived from one read of one parameter, so the speed is fully retained.
-    internal static int UnsafeWriteString(ref byte destination, string? value) // no inlining
+    //
+    // Fewer than 8 chars (names, codes, tags) are written here when all of them are ASCII; every other string goes
+    // on to UnsafeWriteLongString. That writer keeps seven registers and calls the transcoder for a
+    // string this short, which costs more than the bytes do: measured 2.5 ns a string (StringLengthWriteBenchmark).
+    // This one needs no frame. It is a method of its own, and not a branch in the other, so that the code of the
+    // other stays what it was: as a branch there it cost the strings of 8 to 16 chars 0.4 ns each (a register more
+    // to keep).
+    // The chars are read and the bytes stored as two blocks that overlap, so no length needs a loop: four chars each
+    // for 4 to 7 chars, and for 1 to 3 the first, the middle and the last char, which are the same char once or
+    // twice where there are fewer than three. Nothing is read behind the last char or stored behind its byte, and
+    // with a char that is not ASCII nothing is stored at all.
+    // No NoInlining here: the JIT does not turn the call at the end into a jump in a method that has it, and then
+    // every longer string pays for a second call. Without it the call at the end is a jump, and where a caller is
+    // hot the JIT inlines this into it: a short string is then written without a call and a longer one with the one
+    // call it always had. That is paid in code: 170 to 250 bytes for each string member of a generated formatter
+    // that the profile has seen short strings in.
+    internal static int UnsafeWriteString(ref byte destination, string? value)
+    {
+#if NET8_0_OR_GREATER
+        // Every little-endian target (x64, Arm64, wasm): the code is plain integer arithmetic, and four chars read as
+        // one integer have the first char lowest. Measured on x64 only.
+        if (BitConverter.IsLittleEndian && value != null && value.Length < ShortAsciiChars)
+        {
+            nint length = value.Length;
+            // An empty span has no first character to read, even when backed by a string.
+            if (length == 0)
+            {
+                destination = MessagePackCode.MinFixStr;
+                return 1;
+            }
+
+            ref var chars = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(value.AsSpan()));
+            // A string that begins with a char that is not ASCII (text of another script) leaves here, before the
+            // split at four chars: lengths that vary would otherwise cost it a misprediction for nothing.
+            if (chars >= 0x80)
+            {
+                return UnsafeWriteLongString(ref destination, value);
+            }
+            if (length >= 4)
+            {
+                ulong first = Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<ushort, byte>(ref chars));
+                ulong last = Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<ushort, byte>(ref Unsafe.Add(ref chars, length - 4)));
+                if (((first | last) & 0xFF80FF80FF80FF80) == 0)
+                {
+                    // four ASCII chars (little-endian: the first char is the lowest 16 bits) to their four bytes
+                    first = (first | (first >> 8)) & 0x0000FFFF0000FFFF;
+                    last = (last | (last >> 8)) & 0x0000FFFF0000FFFF;
+                    destination = (byte)(MessagePackCode.MinFixStr | length);
+                    Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, 1), (uint)(first | (first >> 16)));
+                    Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, length - 3), (uint)(last | (last >> 16)));
+                    return (int)length + 1;
+                }
+            }
+            else
+            {
+                uint head = chars;
+                uint middle = Unsafe.Add(ref chars, length >> 1);
+                uint tail = Unsafe.Add(ref chars, length - 1);
+                if ((head | middle | tail) < 0x80)
+                {
+                    destination = (byte)(MessagePackCode.MinFixStr | length);
+                    Unsafe.Add(ref destination, 1) = (byte)head;
+                    Unsafe.Add(ref destination, (length >> 1) + 1) = (byte)middle;
+                    Unsafe.Add(ref destination, length) = (byte)tail;
+                    return (int)length + 1;
+                }
+            }
+        }
+#endif
+        return UnsafeWriteLongString(ref destination, value);
+    }
+
+#if NET8_0_OR_GREATER
+    // the strings UnsafeWriteString writes itself are shorter than this (its larger step is two loads of four)
+    const int ShortAsciiChars = 8;
+#endif
+
+    // Every length and every text; UnsafeWriteString is the way in.
+    static int UnsafeWriteLongString(ref byte destination, string? value) // no inlining
     {
         if (value == null)
         {
@@ -322,8 +400,8 @@ public static partial class MessagePackPrimitives
     // Most strings are ASCII and short, and for those the call of the transcoder (Utf8.FromUtf16) and its way in cost
     // more than the bytes do. So the ASCII in front of a string is narrowed here, inside UnsafeWriteString and without
     // a call, which for a string that is ASCII is all there is to do. The transcoder gets what follows the first char
-    // that is not ASCII. A string of fewer than 8 chars, a string that begins with a char that is not ASCII, and every
-    // target but x64 take the transcoder alone, as if this were not here, so they pay nothing for it.
+    // that is not ASCII. A string of fewer than 8 chars (one with a char that is not ASCII: UnsafeWriteString wrote the
+    // others), a string that begins with a char that is not ASCII, and every target but x64 take the transcoder alone.
     //
     // The bytes are the transcoder's for every input: ASCII is one byte a char either way, and everything else is the
     // transcoder's own. No byte is stored that the transcoder would not store.
@@ -354,7 +432,7 @@ public static partial class MessagePackPrimitives
             }
         }
 
-        // a short string, or one that begins with a char that is not ASCII: the transcoder alone
+        // a string of fewer than 8 chars, or one that begins with a char that is not ASCII: the transcoder alone
         Utf8.FromUtf16(value, MemoryMarshal.CreateSpan(ref destination, 3 * length), out _, out int byteCount);
         return byteCount;
     }

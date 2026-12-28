@@ -81,6 +81,14 @@ using BenchmarkDotNet.Configs;
 //                | Nerdbank 1571 (3.10x) | ShapeShift map 2383 (4.70x)
 //   Deserialize: V4 1125 | mpcs 2634 (2.34x) | mpcs source-gen 2915 (2.59x) | RE:Dox 3148 (2.80x)
 //                | Nerdbank 3517 (3.13x) | ShapeShift map 6499 (5.78x)
+//
+// MEASURED round 6 (Ryzen AI 9 HX 470, .NET 11.0.0, ShortRun x 6 iterations, --no-disasm; 2026-12-28): adds
+// LsMsgPack 2026.12.25.1 with its MessagePackCSharp preset (the bytes of V4, 2877 B). Only the V4, mpcs and
+// LsMsgPack rows were run, three times; medians, ns/op, vs V4:
+//   Serialize:   V4 542 | LsMsgPack 619 (1.14x) | mpcs 1512 (2.79x)
+//   Deserialize: V4 923 | LsMsgPack 969 (1.05x) | mpcs 2853 (3.09x)
+// On a tree that also carries the open pull requests of that day (the ordered map prefix reader among them),
+// alternated with this one: V4 557 / 730, LsMsgPack 626 / 1020 (1.12x / 1.40x).
 [GroupBenchmarksBy(BenchmarkLogicalGroupRule.ByCategory)]
 [CategoriesColumn]
 public class AnswerMapBenchmark
@@ -92,6 +100,10 @@ public class AnswerMapBenchmark
     byte[] nbPayload = default!;
     byte[] ssPayload = default!;
     byte[] redoxPayload = default!;
+    byte[] lsPayload = default!;
+    // LsMsgPack with its MessagePackCSharp preset: maps keyed by the member names, every value written,
+    // DateTime as a timestamp. The bytes of the oracle (asserted in Setup); no attributes are read.
+    readonly LsMsgPack.LsMsgPackSerializer ls = new(LsMsgPack.LsMsgPackPresets.MessagePackCSharp());
     readonly Nerdbank.MessagePack.MessagePackSerializer nb = new() { SerializeDefaultValues = Nerdbank.MessagePack.SerializeDefaultValuesPolicy.Always };
     // ShapeShift's DEFAULT contract is exactly this map wire (property-name keys), so the
     // map twins need no ShapeShift attributes. Always is its library default too, pinned
@@ -125,6 +137,8 @@ public class AnswerMapBenchmark
         // RE:Dox's defaults (nulls included, enums as integers, DateTime as timestamp ext)
         // land on exactly the oracle's map wire, so the check is byte identity, not just map16(24)
         if (!redoxPayload.AsSpan().SequenceEqual(mpcsPayload)) throw new InvalidOperationException($"verify failed: RE:Dox map bytes ({redoxPayload.Length}) != MessagePack-CSharp oracle ({mpcsPayload.Length})");
+        lsPayload = SerializeLsMsgPackMap();
+        if (!lsPayload.AsSpan().SequenceEqual(mpcsPayload)) throw new InvalidOperationException($"verify failed: LsMsgPack map bytes ({lsPayload.Length}) != MessagePack-CSharp oracle ({mpcsPayload.Length})");
         // the map-form claim must hold: map16(24) at the root, not fixmap or array
         if (ssPayload is not [0xde, 0x00, 0x18, ..]) throw new InvalidOperationException("verify failed: ShapeShift default contract did not produce map16(24)");
 
@@ -145,6 +159,7 @@ public class AnswerMapBenchmark
         VerifyRoundtrip(nb.Deserialize<AnswerMap>(new ReadOnlySequence<byte>(nbPayload))!, "Nerdbank");
         VerifyRoundtrip(DeserializeShapeShiftMsgPackMap(), "ShapeShift.MsgPack map");
         VerifyRoundtrip(DeserializeREDoxMsgPackMap(), "RE:Dox map");
+        VerifyRoundtrip(DeserializeLsMsgPackMap(), "LsMsgPack map");
     }
 
     void VerifyRoundtrip(AnswerMap back, string label)
@@ -173,6 +188,9 @@ public class AnswerMapBenchmark
     [BenchmarkCategory("Serialize"), Benchmark]
     public byte[] SerializeREDoxMsgPackMap() => REDox.MessagePack.MessagePackSerializer.Serialize(answerMap, redoxSettings);
 
+    [BenchmarkCategory("Serialize"), Benchmark]
+    public byte[] SerializeLsMsgPackMap() => ls.Serialize(answerMap);
+
     [BenchmarkCategory("Deserialize"), Benchmark(Baseline = true)]
     public AnswerMap DeserializeV4() => MessagePack.MessagePackSerializer.Deserialize<AnswerMap>(v4Payload)!;
 
@@ -190,6 +208,9 @@ public class AnswerMapBenchmark
 
     [BenchmarkCategory("Deserialize"), Benchmark]
     public AnswerMap DeserializeREDoxMsgPackMap() => REDox.MessagePack.MessagePackSerializer.Deserialize<AnswerMap>(redoxPayload, redoxSettings)!;
+
+    [BenchmarkCategory("Deserialize"), Benchmark]
+    public AnswerMap DeserializeLsMsgPackMap() => ls.Deserialize<AnswerMap>(lsPayload);
 }
 
 #pragma warning disable IDE1006 // naming matches the Stack Overflow API wire format
