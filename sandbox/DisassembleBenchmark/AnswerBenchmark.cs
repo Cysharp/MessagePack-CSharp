@@ -213,6 +213,8 @@ using System.Buffers;
 // slower (1.03x to 1.19x). Its own formats are 1690 B (arrays, no schema) and 2213 B (default, the schema in
 // front). Allocation is the payload and the graph for every row. On the other tree V4 measured 461 / 696.
 // Where the difference in writing comes from: AnswerWriteSplitBenchmark (the text, not the numbers).
+// After the change that test led to (fewer than 8 ASCII chars written without a call): V4 403 and 405 ns in two
+// runs, LsMsgPack 398 to 408 in the same runs.
 [GroupBenchmarksBy(BenchmarkLogicalGroupRule.ByCategory)]
 [CategoriesColumn]
 public class AnswerBenchmark

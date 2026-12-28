@@ -27,6 +27,18 @@ using BenchmarkDotNet.Attributes;
 //   that on every call (1658 B, and its body of 437 chars alone asks for 1316).
 // For the graph that is about 14 + 10 + 18 ns of the 40 to 60 ns AnswerBenchmark measured between the two.
 // The 440 rows varied by 20 ns between runs.
+//
+// MEASURED after UnsafeWriteString got its own way for fewer than 8 ASCII chars (same machine and day; this tree
+// and one without the change by turns, three runs, four for 8 to 24 chars; V4 before -> after, ns/op):
+//   Length:  0: 35 -> 19 | 4: 52 -> 28 | 7: 59 -> 28 | 8: 37.7 -> 38.1 | 12: 38.9 -> 39.0 | 16: 38.2 -> 39.1
+//            | 24: 45.2 -> 45.5 | 40: 59 -> 59 | 60: 64 -> 63 | 100: 94 -> 92
+// The first of the three steps is gone, and under 8 chars V4 is now ahead of LsMsgPack (38 to 40 ns): the JIT
+// inlines the short way into the generated formatter, so such a string is written without a call. From 8 chars
+// on a string costs 0.1 ns more at most. AnswerBenchmark.SerializeV4: 403 and 405 ns in the two quiet runs of
+// three, where LsMsgPack measured 398 to 408; the third run was disturbed (518 +- 364).
+// The inlined code is paid in size: Tier1 code of the generated Serialize, the graph of AnswerBenchmark, bytes:
+// Comment 2678 -> 3435, ShallowUser 2054 -> 2560 (three string members each), Answer 7077 -> 7117 (its strings
+// are long, so the profile keeps the short way out of line there), StringFormatter 151 -> 408.
 [GroupBenchmarksBy(BenchmarkDotNet.Configs.BenchmarkLogicalGroupRule.ByParams)]
 public class AnswerWriteSplitBenchmark
 {
