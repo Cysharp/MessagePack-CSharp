@@ -134,19 +134,17 @@ public sealed partial class ImmutableListFormatter<TWriteBuffer, TReadBuffer, T>
         }
 
         var count = buffer.ReadArrayHeader(ref state);
-        var builder = ImmutableList.CreateBuilder<T>();
 
-        var f = formatter;
+        if (count == 0)
+        {
+            value = ImmutableList<T>.Empty;
+            return;
+        }
         state.Enter();
 
-        for (int i = 0; i < count; i++)
-        {
-            T item = default!;
-            f.Deserialize(ref buffer, ref state, ref item);
-            builder.Add(item);
-        }
-
-        value = builder.ToImmutable();
+        // CreateRange builds the balanced tree in one pass, O(n); adding one at a time is O(n log n)
+        var array = CollectionReads<TWriteBuffer, TReadBuffer, T>.ReadArray(ref buffer, ref state, formatter, count);
+        value = ImmutableList.CreateRange(array);
         state.Exit();
     }
 }
@@ -799,19 +797,17 @@ public sealed partial class InterfaceImmutableListFormatter<TWriteBuffer, TReadB
         }
 
         var count = buffer.ReadArrayHeader(ref state);
-        var builder = ImmutableList.CreateBuilder<T>();
 
-        var f = formatter;
+        if (count == 0)
+        {
+            value = ImmutableList<T>.Empty;
+            return;
+        }
         state.Enter();
 
-        for (int i = 0; i < count; i++)
-        {
-            T item = default!;
-            f.Deserialize(ref buffer, ref state, ref item);
-            builder.Add(item);
-        }
-
-        value = builder.ToImmutable();
+        // CreateRange builds the balanced tree in one pass, O(n); adding one at a time is O(n log n)
+        var array = CollectionReads<TWriteBuffer, TReadBuffer, T>.ReadArray(ref buffer, ref state, formatter, count);
+        value = ImmutableList.CreateRange(array);
         state.Exit();
     }
 }

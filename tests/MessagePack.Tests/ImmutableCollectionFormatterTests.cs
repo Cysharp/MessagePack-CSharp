@@ -100,6 +100,22 @@ public class ImmutableCollectionFormatterTests
         Assert.Same(HashFloodingResistantEqualityComparer.Get<long>(), set.KeyComparer);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(1000)]
+    public void ImmutableList_KeepsOrderAtAnySize(int count)
+    {
+        var ints = ImmutableList.CreateRange(Enumerable.Range(0, count));
+        Assert.Equal(ints, MessagePackSerializer.Deserialize<ImmutableList<int>>(AssertOracle(ints)));
+        Assert.Equal(ints, MessagePackSerializer.Deserialize<IImmutableList<int>>(AssertOracle((IImmutableList<int>)ints)));
+
+        // string elements take their own read loop
+        var strings = ImmutableList.CreateRange(Enumerable.Range(0, count).Select(i => i % 7 == 0 ? null : i.ToString()));
+        Assert.Equal(strings, MessagePackSerializer.Deserialize<ImmutableList<string?>>(AssertOracle(strings)));
+    }
+
     [Fact]
     public void Nulls_Roundtrip()
     {
