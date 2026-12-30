@@ -24,6 +24,31 @@ public class TypelessFormatterTests
         public object? Payload { get; set; }
     }
 
+    public class NameLongerThanTheStackWindow<TFirst, TSecond, TThird>
+    {
+        public int Value { get; set; }
+    }
+
+    // the first value of a type resolves its name, the following ones find it in the cache from the UTF-8 bytes
+    [Fact]
+    public void RepeatedTypeNames_RoundTripFromTheCache()
+    {
+        // longer than the stack window (512) and within what LoadAnyType accepts (1024)
+        var longNamed = new NameLongerThanTheStackWindow<TypelessPerson, ObjectHolder, TypelessPerson> { Value = 3 };
+        Assert.InRange(longNamed.GetType().AssemblyQualifiedName!.Length, 513, 1024);
+        object?[] values = [new TypelessPerson { Age = 1 }, new TypelessPerson { Age = 2 }, longNamed, longNamed, 'a', 'b'];
+        var bytes = MessagePackSerializer.Serialize<object?>(values, options);
+
+        for (var i = 0; i < 2; i++)
+        {
+            var back = (object?[])MessagePackSerializer.Deserialize<object?>(bytes, options)!;
+            Assert.Equal(values.Select(x => x!.GetType()), back.Select(x => x!.GetType()));
+            Assert.Equal(2, ((TypelessPerson)back[1]!).Age);
+            Assert.Equal(3, ((dynamic)back[3]!).Value);
+            Assert.Equal('b', back[5]);
+        }
+    }
+
     [Fact]
     public void Primitives_PreserveClrType()
     {

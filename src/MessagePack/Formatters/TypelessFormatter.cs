@@ -142,12 +142,15 @@ public sealed partial class TypelessFormatter<TWriteBuffer, TReadBuffer> : IMess
         if (buffer.TryReadExtHeader(ThisLibraryExtensionTypeCodes.TypelessFormatter, out var declaredBodyLength))
         {
             var bodyStart = buffer.BytesConsumed;
-            var typeName = buffer.ReadString();
-            if (typeName is null)
+            if (!TryReadCachedSerializer(ref buffer, out var serializer))
             {
-                throw new MessagePackSerializationException("Typeless payload carries a nil type name.");
+                var typeName = buffer.ReadString();
+                if (typeName is null)
+                {
+                    throw new MessagePackSerializationException("Typeless payload carries a nil type name.");
+                }
+                serializer = GetSerializerByName(typeName);
             }
-            var serializer = GetSerializerByName(typeName);
             state.Enter();
             // what the declared body has left after the type name: the value's own extent, which a Compatible-only
             // formatter needs to know up front (it reads a copy of exactly those bytes)
@@ -175,6 +178,28 @@ public sealed partial class TypelessFormatter<TWriteBuffer, TReadBuffer> : IMess
             return slot;
         }
         return CreateSerializerForType(type);
+    }
+
+    // The type name of every value after the first is already cached, so look it up without allocating its string.
+    // False leaves the buffer untouched: a name not cached yet, a long one, or one split across segments.
+    [MethodImpl(MethodImplOptions.NoInlining)] // keeps the stackalloc out of the recursive frames
+    bool TryReadCachedSerializer(ref TReadBuffer buffer, [NotNullWhen(true)] out TypelessSerializer? serializer)
+    {
+#if NET9_0_OR_GREATER
+        if (TryReadStringSpan(buffer.GetUnreadSpan(), out var utf8, out var tokenSize) == DecodeResult.Success
+            && utf8.Length <= MaxStackTypeNameLength)
+        {
+            Span<char> name = stackalloc char[MaxStackTypeNameLength];
+            var length = Encoding.UTF8.GetChars(utf8, name); // never more chars than bytes
+            if (serializersByName.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(name.Slice(0, length), out serializer))
+            {
+                buffer.Advance(tokenSize);
+                return true;
+            }
+        }
+#endif
+        serializer = null;
+        return false;
     }
 
     TypelessSerializer GetSerializerByName(string typeName)
@@ -252,6 +277,9 @@ public sealed partial class TypelessFormatter<TWriteBuffer, TReadBuffer> : IMess
     // registered name, so without it 1024 entries could each pin a key as long as the message (up to 64 MB by default).
     // A longer spelling still resolves, it is just never cached; 1024 x 4096 chars bounds the table at about 8 MB.
     const int MaxCachedTypeNameLength = 4096;
+#if NET9_0_OR_GREATER
+    const int MaxStackTypeNameLength = 512;
+#endif
 
     static bool IsInstantiable(Type type)
     {
