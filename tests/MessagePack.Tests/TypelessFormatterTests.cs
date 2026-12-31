@@ -1,6 +1,7 @@
 extern alias V3;
 #pragma warning disable CS0618 // typeless is [Obsolete]-gated by design; these tests are the consenting caller
 
+using System.Buffers;
 using MessagePack.Formatters;
 
 namespace MessagePack.Tests;
@@ -46,6 +47,64 @@ public class TypelessFormatterTests
             Assert.Equal(2, ((TypelessPerson)back[1]!).Age);
             Assert.Equal(3, ((dynamic)back[3]!).Value);
             Assert.Equal('b', back[5]);
+        }
+    }
+
+    public class Typeless\u578b\u540d // a name that is not ASCII: three UTF-8 bytes for each of the last two chars
+    {
+        public int Value { get; set; }
+    }
+
+    // a cached name is found without its string: what a value still allocates is the value
+    [Fact]
+    public void RepeatedTypeNames_DoNotAllocateTheName()
+    {
+        AssertNoNamePerValue(new TypelessPerson { Age = 1 });
+        AssertNoNamePerValue(new Typeless\u578b\u540d { Value = 1 });
+
+        static void AssertNoNamePerValue(object value)
+        {
+            const int Count = 1000;
+            var bytes = MessagePackSerializer.Serialize<object?>(Enumerable.Repeat(value, Count).ToArray(), options);
+            MessagePackSerializer.Deserialize<object?>(bytes, options); // resolves the name and warms the formatters
+
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var back = (object?[])MessagePackSerializer.Deserialize<object?>(bytes, options)!;
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.All(back, x => Assert.IsType(value.GetType(), x));
+            // the string of the name alone is two bytes a char, so half of that for every value is out of reach with it
+            var nameLength = value.GetType().AssemblyQualifiedName!.Length;
+            Assert.True(allocated < (long)Count * nameLength, $"{Count} values of {value.GetType().Name} allocated {allocated:N0} bytes");
+        }
+    }
+
+    // a name that ends in the next segment is not in the window the lookup reads: it takes the string path, cached or not
+    [Fact]
+    public void RepeatedTypeNames_SplitAcrossSegments()
+    {
+        object?[] values = [new TypelessPerson { Age = 1 }, new Typeless\u578b\u540d { Value = 2 }, new TypelessPerson { Age = 3 }];
+        var bytes = MessagePackSerializer.Serialize<object?>(values, options);
+        MessagePackSerializer.Deserialize<object?>(bytes, options); // every name is cached from here on
+
+        for (var splitAt = 1; splitAt < bytes.Length; splitAt++)
+        {
+            var second = new Segment(bytes.AsMemory(splitAt), null, splitAt);
+            var first = new Segment(bytes.AsMemory(0, splitAt), second, 0);
+            var back = (object?[])MessagePackSerializer.Deserialize<object?>(new ReadOnlySequence<byte>(first, 0, second, bytes.Length - splitAt), options)!;
+            Assert.Equal(1, ((TypelessPerson)back[0]!).Age);
+            Assert.Equal(2, ((Typeless\u578b\u540d)back[1]!).Value);
+            Assert.Equal(3, ((TypelessPerson)back[2]!).Age);
+        }
+    }
+
+    sealed class Segment : ReadOnlySequenceSegment<byte>
+    {
+        public Segment(ReadOnlyMemory<byte> memory, Segment? next, long runningIndex)
+        {
+            Memory = memory;
+            Next = next;
+            RunningIndex = runningIndex;
         }
     }
 

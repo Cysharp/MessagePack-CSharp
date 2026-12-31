@@ -142,7 +142,10 @@ public sealed partial class TypelessFormatter<TWriteBuffer, TReadBuffer> : IMess
         if (buffer.TryReadExtHeader(ThisLibraryExtensionTypeCodes.TypelessFormatter, out var declaredBodyLength))
         {
             var bodyStart = buffer.BytesConsumed;
-            if (!TryReadCachedSerializer(ref buffer, out var serializer))
+            TypelessSerializer? serializer;
+#if NET9_0_OR_GREATER
+            if (!TryReadCachedSerializer(ref buffer, out serializer))
+#endif
             {
                 var typeName = buffer.ReadString();
                 if (typeName is null)
@@ -180,12 +183,15 @@ public sealed partial class TypelessFormatter<TWriteBuffer, TReadBuffer> : IMess
         return CreateSerializerForType(type);
     }
 
+#if NET9_0_OR_GREATER
     // The type name of every value after the first is already cached, so look it up without allocating its string.
     // False leaves the buffer untouched: a name not cached yet, a long one, or one split across segments.
+    // The chars are the ones ReadString decodes (the same decoder, a malformed byte becomes U+FFFD in both), and the
+    // table is the read side's own, so a hit is a name that has already passed the type loader and the deny list.
     [MethodImpl(MethodImplOptions.NoInlining)] // keeps the stackalloc out of the recursive frames
+    [SkipLocalsInit] // 1 KB that would be zeroed for every value
     bool TryReadCachedSerializer(ref TReadBuffer buffer, [NotNullWhen(true)] out TypelessSerializer? serializer)
     {
-#if NET9_0_OR_GREATER
         if (TryReadStringSpan(buffer.GetUnreadSpan(), out var utf8, out var tokenSize) == DecodeResult.Success
             && utf8.Length <= MaxStackTypeNameLength)
         {
@@ -197,10 +203,10 @@ public sealed partial class TypelessFormatter<TWriteBuffer, TReadBuffer> : IMess
                 return true;
             }
         }
-#endif
         serializer = null;
         return false;
     }
+#endif
 
     TypelessSerializer GetSerializerByName(string typeName)
     {
