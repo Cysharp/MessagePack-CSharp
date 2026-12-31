@@ -16,6 +16,8 @@ namespace MessagePack.SignalR;
 /// target, arguments and stream ids, each message length-prefixed with a 7-bit varint), so it interoperates with the
 /// official server, .NET, JavaScript and Java clients; only the argument and result payloads come from the v4
 /// serializer, through <see cref="MessagePackHubProtocolOptions.SerializerOptions"/>.
+/// A <see cref="MessagePackSerializerOptions.MessageProcessor"/> on those options applies to each argument, stream item
+/// and completion result on its own, as the compression of MessagePack-CSharp v2 and v3 did under the official protocol.
 /// </summary>
 public sealed class MessagePackHubProtocol : IHubProtocol
 {
@@ -26,7 +28,12 @@ public sealed class MessagePackHubProtocol : IHubProtocol
     const int VoidResult = 2;
     const int NonVoidResult = 3;
 
+    // The options the values are written and read with never carry a processor: a value goes into and comes out of
+    // the middle of the envelope through the serializer's buffer-level entries, which run none. When the options the
+    // protocol was given carry one, it is kept beside them and the protocol applies it to each value itself.
     readonly MessagePackSerializerOptions serializerOptions;
+    readonly MessagePackSerializerOptions? processedOptions;
+    readonly MessagePackMessageProcessor? processor;
 
     public string Name => ProtocolName;
 
@@ -46,26 +53,35 @@ public sealed class MessagePackHubProtocol : IHubProtocol
     public MessagePackHubProtocol(IOptions<MessagePackHubProtocolOptions> options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        serializerOptions = options.Value.SerializerOptions;
-        RejectMessageProcessor(serializerOptions, nameof(options));
+        serializerOptions = SplitMessageProcessor(options.Value.SerializerOptions, nameof(options), out processedOptions, out processor);
     }
 
     /// <summary>A protocol over explicit serializer options, the constructor for trimmed and AOT applications.</summary>
     public MessagePackHubProtocol(MessagePackSerializerOptions serializerOptions)
     {
         ArgumentNullException.ThrowIfNull(serializerOptions);
-        RejectMessageProcessor(serializerOptions, nameof(serializerOptions));
-        this.serializerOptions = serializerOptions;
+        this.serializerOptions = SplitMessageProcessor(serializerOptions, nameof(serializerOptions), out processedOptions, out processor);
     }
 
-    // arguments are written into and read out of the middle of the envelope through the serializer's buffer-level
-    // entries, which have no complete message for a processor to encode or decode
-    static void RejectMessageProcessor(MessagePackSerializerOptions serializerOptions, string paramName)
+    // A processor's output takes the place of one value among the envelope's own, so it has to be one MessagePack
+    // value: the v3 LZ4 envelopes are (ext 99, or an array that starts with ext 98), and the official protocol on
+    // MessagePack-CSharp v2 and v3 wrote exactly those per argument. A processor that defines its own message
+    // boundaries writes a container that is no MessagePack value (an LZ4 or Zstandard frame), which no reader of the
+    // envelope could step over, so it is refused here instead of on the first invocation.
+    static MessagePackSerializerOptions SplitMessageProcessor(MessagePackSerializerOptions serializerOptions, string paramName, out MessagePackSerializerOptions? processedOptions, out MessagePackMessageProcessor? processor)
     {
-        if (serializerOptions.MessageProcessor != null)
+        processor = serializerOptions.MessageProcessor;
+        if (processor is null)
         {
-            throw new ArgumentException("The hub protocol embeds each argument inside the SignalR envelope, so serializer options with a MessageProcessor (whole-message compression or framing) cannot apply. Pass options without a MessageProcessor.", paramName);
+            processedOptions = null;
+            return serializerOptions;
         }
+        if (processor.DefinesMessageBoundaries)
+        {
+            throw new ArgumentException($"The hub protocol embeds each argument inside the SignalR envelope as one MessagePack value, and the MessageProcessor of these options ({processor.GetType().Name}) writes a container that is not one (MessagePackMessageProcessor.DefinesMessageBoundaries), such as an LZ4 or Zstandard frame. Pass options without a MessageProcessor, or with one whose envelope is a MessagePack value, such as WithLz4Block() or WithLz4BlockArray().", paramName);
+        }
+        processedOptions = serializerOptions;
+        return serializerOptions with { MessageProcessor = null };
     }
 
     public bool IsVersionSupported(int version) => version <= Version;
@@ -103,11 +119,11 @@ public sealed class MessagePackHubProtocol : IHubProtocol
         switch (messageType)
         {
             case HubProtocolConstants.InvocationMessageType:
-                return CreateInvocationMessage(ref buffer, binder, itemCount);
+                return CreateInvocationMessage(ref buffer, in payload, binder, itemCount);
             case HubProtocolConstants.StreamInvocationMessageType:
-                return CreateStreamInvocationMessage(ref buffer, binder, itemCount);
+                return CreateStreamInvocationMessage(ref buffer, in payload, binder, itemCount);
             case HubProtocolConstants.StreamItemMessageType:
-                return CreateStreamItemMessage(ref buffer, binder);
+                return CreateStreamItemMessage(ref buffer, in payload, binder);
             case HubProtocolConstants.CompletionMessageType:
                 return CreateCompletionMessage(ref buffer, in payload, binder);
             case HubProtocolConstants.CancelInvocationMessageType:
@@ -125,7 +141,7 @@ public sealed class MessagePackHubProtocol : IHubProtocol
         }
     }
 
-    HubMessage CreateInvocationMessage(ref ReadOnlySequenceReadBuffer buffer, IInvocationBinder binder, int itemCount)
+    HubMessage CreateInvocationMessage(ref ReadOnlySequenceReadBuffer buffer, in ReadOnlySequence<byte> payload, IInvocationBinder binder, int itemCount)
     {
         var headers = ReadHeaders(ref buffer);
         var invocationId = ReadString(ref buffer, "invocationId");
@@ -140,7 +156,7 @@ public sealed class MessagePackHubProtocol : IHubProtocol
         try
         {
             var parameterTypes = binder.GetParameterTypes(target);
-            arguments = BindArguments(ref buffer, parameterTypes);
+            arguments = BindArguments(ref buffer, in payload, parameterTypes);
         }
         catch (Exception exception)
         {
@@ -155,7 +171,7 @@ public sealed class MessagePackHubProtocol : IHubProtocol
         return ApplyHeaders(headers, new InvocationMessage(invocationId, target, arguments, streams));
     }
 
-    HubMessage CreateStreamInvocationMessage(ref ReadOnlySequenceReadBuffer buffer, IInvocationBinder binder, int itemCount)
+    HubMessage CreateStreamInvocationMessage(ref ReadOnlySequenceReadBuffer buffer, in ReadOnlySequence<byte> payload, IInvocationBinder binder, int itemCount)
     {
         var headers = ReadHeaders(ref buffer);
         var invocationId = ReadString(ref buffer, "invocationId");
@@ -167,7 +183,7 @@ public sealed class MessagePackHubProtocol : IHubProtocol
         try
         {
             var parameterTypes = binder.GetParameterTypes(target);
-            arguments = BindArguments(ref buffer, parameterTypes);
+            arguments = BindArguments(ref buffer, in payload, parameterTypes);
         }
         catch (Exception exception)
         {
@@ -182,7 +198,7 @@ public sealed class MessagePackHubProtocol : IHubProtocol
         return ApplyHeaders(headers, new StreamInvocationMessage(invocationId, target, arguments, streams));
     }
 
-    HubMessage CreateStreamItemMessage(ref ReadOnlySequenceReadBuffer buffer, IInvocationBinder binder)
+    HubMessage CreateStreamItemMessage(ref ReadOnlySequenceReadBuffer buffer, in ReadOnlySequence<byte> payload, IInvocationBinder binder)
     {
         var headers = ReadHeaders(ref buffer);
         var invocationId = ReadString(ref buffer, "invocationId");
@@ -192,7 +208,7 @@ public sealed class MessagePackHubProtocol : IHubProtocol
         try
         {
             var itemType = binder.GetStreamItemType(invocationId);
-            value = DeserializeObject(ref buffer, itemType, "item");
+            value = DeserializeObject(ref buffer, in payload, itemType, "item");
         }
         catch (Exception exception)
         {
@@ -231,7 +247,7 @@ public sealed class MessagePackHubProtocol : IHubProtocol
                 {
                     try
                     {
-                        result = DeserializeObject(ref buffer, itemType, "argument");
+                        result = DeserializeObject(ref buffer, in payload, itemType, "argument");
                     }
                     catch (Exception exception)
                     {
@@ -303,7 +319,7 @@ public sealed class MessagePackHubProtocol : IHubProtocol
         return streams;
     }
 
-    object?[] BindArguments(ref ReadOnlySequenceReadBuffer buffer, IReadOnlyList<Type> parameterTypes)
+    object?[] BindArguments(ref ReadOnlySequenceReadBuffer buffer, in ReadOnlySequence<byte> payload, IReadOnlyList<Type> parameterTypes)
     {
         var argumentCount = ReadArrayLength(ref buffer, "arguments");
         if (parameterTypes.Count != argumentCount)
@@ -315,7 +331,7 @@ public sealed class MessagePackHubProtocol : IHubProtocol
             var arguments = new object?[argumentCount];
             for (var i = 0; i < argumentCount; i++)
             {
-                arguments[i] = DeserializeObject(ref buffer, parameterTypes[i], "argument");
+                arguments[i] = DeserializeObject(ref buffer, in payload, parameterTypes[i], "argument");
             }
             return arguments;
         }
@@ -330,11 +346,20 @@ public sealed class MessagePackHubProtocol : IHubProtocol
     // The Type-based entries are AOT-safe for the types generated code registers (generated types, harvested closures,
     // [MessagePackSerializable] roots) and the built-in scalars; any other hub argument type throws NotSupportedException
     // on Native AOT. The reflection tier is only reached through the default options, annotated where they are chosen.
-    object? DeserializeObject(ref ReadOnlySequenceReadBuffer buffer, Type type, string field)
+    // Under a processor the value's own bytes are a complete message to it, the one it wrote: the envelope's reader
+    // steps over the value, and the whole-message entry reads those bytes under the options that carry the processor.
+    // That entry decodes an envelope and reads a value without one as it is, as v3 read a value an uncompressed
+    // peer wrote (or one below the compression threshold).
+    object? DeserializeObject(ref ReadOnlySequenceReadBuffer buffer, in ReadOnlySequence<byte> payload, Type type, string field)
     {
         try
         {
-            return MessagePackSerializer.Deserialize(type, ref buffer, serializerOptions);
+            if (processedOptions is null)
+            {
+                return MessagePackSerializer.Deserialize(type, ref buffer, serializerOptions);
+            }
+            var value = SkipValue(ref buffer, in payload);
+            return MessagePackSerializer.Deserialize(type, in value, processedOptions);
         }
         catch (Exception exception)
         {
@@ -564,9 +589,40 @@ public sealed class MessagePackHubProtocol : IHubProtocol
         {
             buffer.WriteRaw(raw.RawSerializedData);
         }
-        else
+        else if (processor is null)
         {
             MessagePackSerializer.Serialize(argument.GetType(), ref buffer, argument, serializerOptions);
+        }
+        else
+        {
+            WriteProcessedArgument(argument, processor, ref buffer);
+        }
+    }
+
+    // A processor needs the complete value before the first byte of its envelope, so the value is staged first and
+    // the processor writes into the message from there. A value the processor declines (one below a compression
+    // threshold) goes out as it was staged.
+    void WriteProcessedArgument(object argument, MessagePackMessageProcessor processor, ref BufferWriterWriteBuffer buffer)
+    {
+        // no stack scratch under the staging buffer: TryEncode takes the message by a ref that is not scoped, so a
+        // message over stack memory cannot be passed next to the caller's buffer (CS8350)
+        var staging = new ArrayPoolListWriteBuffer(default);
+        try
+        {
+            MessagePackSerializer.Serialize(argument.GetType(), ref staging, argument, serializerOptions);
+            var value = staging.GetWrittenSegments();
+            if (!processor.TryEncode(ref value, ref buffer))
+            {
+                value.Reset(); // the declined TryEncode consumed the iterator
+                while (value.TryGetNext(out var segment))
+                {
+                    buffer.WriteRaw(segment);
+                }
+            }
+        }
+        finally
+        {
+            staging.Dispose();
         }
     }
 

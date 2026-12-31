@@ -97,6 +97,8 @@ Create the resolver once and keep the options in a static field: the resolver ho
 | `MessagePackSecurity.MaximumObjectGraphDepth` | `options with { MaxDepth = ... }` (default 500) |
 | `options.WithOldSpec()`, `WithPool`, `WithSuggestedContiguousMemorySize`, `WithCompressionMinLength` | Removed. |
 
+In `MessagePack.SignalR`, options with `WithLz4Block()` or `WithLz4BlockArray()` compress each hub argument, stream item and result on its own, as v2 and v3 did under `Microsoft.AspNetCore.SignalR.Protocols.MessagePack`, so clients on those versions that have LZ4 on keep working. A value under 64 bytes is sent as it is, and a value that arrives uncompressed is read as it is. The frame formats (`WithLz4Frame()`, `WithZstandardFrame()`) are not accepted there: the protocol throws `ArgumentException` when it is created.
+
 Native AOT and IL2CPP use `MessagePackSerializerOptions.DefaultAot` / `MessagePackFormatterFactory.DefaultAot`. Declare root types the generator cannot see with `[MessagePackSerializable(typeof(Person[]))]` on a partial class.
 
 A generic `[MessagePackObject]` type from another assembly is prepared only by that assembly's generator. v3's generator created the formatter for `Envelope<OrderLine>` in the project that used it; under `DefaultAot`, v4 serves the instantiations the declaring assembly mentions (a member, or `[MessagePackSerializable(typeof(Envelope<int>))]` there). For a type argument that assembly cannot name, derive a `[MessagePackObject]` class from `Envelope<OrderLine>` in the using project. The default chain (JIT) is not affected.

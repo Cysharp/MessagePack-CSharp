@@ -961,6 +961,8 @@ Both methods have an overload that takes a `MessagePackSerializerOptions`.
 
 `MessagePack.SignalR` is wire-compatible with `Microsoft.AspNetCore.SignalR.Protocols.MessagePack`, which it replaces. Its default options follow that protocol rather than `MessagePackSerializerOptions.Default`: types without attributes are written as maps of member names, enums as their names, and nullable annotations are not enforced. For Native AOT, pass options based on `DefaultAot`, annotate the hub argument types, and compose `EnumAsStringFormatterFactory<TEnum>` for each enum so that the official .NET, JavaScript and Java clients keep reading enum names.
 
+With `WithLz4Block()` or `WithLz4BlockArray()` on the options, `MessagePack.SignalR` compresses each argument, stream item and result on its own, which is what the official protocol did with the LZ4 compression of MessagePack for C# v2 and v3, so clients on those versions that have LZ4 on stay compatible. The frame formats (`WithLz4Frame()`, `WithZstandardFrame()`) are not accepted in SignalR.
+
 ### Unity shims
 
 `MessagePack.UnityShims` provides the UnityEngine value types for a .NET server that talks to Unity clients. See [Unity support](#unity-support).
