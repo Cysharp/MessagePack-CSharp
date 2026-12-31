@@ -18,6 +18,14 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.13" />
     <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.13" />
+    <!-- HubProtocolMessageProcessorTests: the REAL MessagePack-CSharp 3.1.8 runtime behind `extern alias V3`, as in
+         MessagePack.Tests (see the comment there), writing and reading hub arguments the way the official
+         Microsoft.AspNetCore.SignalR.Protocols.MessagePack does on it -->
+    <Reference Include="MessagePackV3" Aliases="V3">
+      <HintPath>..\..\tools\oracle\MessagePackV3.dll</HintPath>
+    </Reference>
+    <PackageReference Include="MessagePack.Annotations" Version="3.1.8" Aliases="V3" />
+    <PackageReference Include="Microsoft.NET.StringTools" Version="17.11.4" />
     <PackageReference Include="xunit.v3" Version="4.0.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.0" />
   </ItemGroup>
@@ -30,6 +38,7 @@
     <ProjectReference Include="..\..\src\MessagePack\MessagePack.csproj" />
     <ProjectReference Include="..\..\src\MessagePack.AspNetCoreMvcFormatter\MessagePack.AspNetCoreMvcFormatter.csproj" />
     <ProjectReference Include="..\..\src\MessagePack.SignalR\MessagePack.SignalR.csproj" />
+    <ProjectReference Include="..\..\src\MessagePack.LZ4\MessagePack.LZ4.csproj" />
     <ProjectReference Include="..\..\src\MessagePack.SourceGenerator\MessagePack.SourceGenerator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
